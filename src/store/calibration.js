@@ -144,6 +144,7 @@ export default {
       state.runtime.finished = false;
     },
     setCalibrationPattern(state, adapted) {
+      state.pattern = adapted;
       state.runtime.usedPattern = adapted;
     },
     resetAll(state) {

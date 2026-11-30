@@ -157,6 +157,7 @@ export default {
             })
 
             this.$store.commit('setCalibrationPattern', adapted)
+            this.$store.commit('setPattern', adapted)
         },
 
         async verifyFromRuxailab() {
