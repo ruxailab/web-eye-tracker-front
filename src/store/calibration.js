@@ -196,6 +196,12 @@ export default {
       const db = firebase.firestore();
       const calibrationData = { ...state };
       delete calibrationData.calibrations;
+      const modelComparison =
+        context.rootState?.predict?.calibValidationResult?.model_comparison ||
+        null;
+      if (modelComparison) {
+        calibrationData.modelComparison = modelComparison;
+      }
       try {
         const calibrationsCollection = db.collection("calibrations");
         await calibrationsCollection.add(calibrationData);
@@ -276,6 +282,12 @@ export default {
         circleIrisPoints: calibData.circleIrisPoints || [],
         calibPredictionPoints: calibData.calibPredictionPoints || [],
       });
+      commit(
+        "setCalibValidationResult",
+        calibData.modelComparison
+          ? { model_comparison: calibData.modelComparison }
+          : null
+      );
 
       router.push("/postCalibration");
     },
