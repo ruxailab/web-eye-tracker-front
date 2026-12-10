@@ -1,6 +1,17 @@
 <template>
     <div class="scroll-container">
         <canvas id="canvas" style="width: 100%; height: 100%;" @click="handleCanvasClick" />
+
+        <div v-if="modelComparison" class="active-model-badge">
+            <v-chip small color="indigo" dark class="mr-2 font-weight-medium">
+                <v-icon left x-small>mdi-eye</v-icon>
+                Canvas: {{ activeCanvasModel }}
+            </v-chip>
+            <v-chip v-if="compareModel" small color="deep-orange" dark class="font-weight-medium">
+                Overlay: {{ compareModel }}
+            </v-chip>
+        </div>
+
         <div>
             <PointModal :x="Number(x)" :y="Number(y)" :precision="Number(precision)" :accuracy="Number(accuracy)"
                 :dialog="dialog" :pointNumber="pointNumber" :predictionX="predictionX" :predictionY="predictionY"
@@ -11,6 +22,17 @@
         <v-col class="pa-0">
             <DraggableFloatingButton @click="callConfigModal" :icon="'mdi-cog'" />
         </v-col>
+
+        <ModelComparisonPanel
+            v-if="modelComparison"
+            :comparison="modelComparison"
+            :active-canvas-model="activeCanvasModel"
+            :compare-model="compareModel"
+            @change-canvas-model="handleChangeCanvasModel"
+            @change-compare-model="handleChangeCompareModel"
+            @change-split="handleChangeSplit"
+            @reset-to-selected="handleResetToSelected"
+        />
 
         <div class="button-overlay">
             <v-btn @click="recalibrate" color="primary">Recalibrate all points</v-btn>
@@ -24,12 +46,14 @@
 import PointModal from '@/components/calibration/PointModal.vue'
 import DraggableFloatingButton from '@/components/general/DraggableFloatingButton.vue'
 import ConfigModal from '@/components/calibration/ConfigModal.vue'
+import ModelComparisonPanel from '@/components/calibration/ModelComparisonPanel.vue'
 
 export default {
     components: {
         PointModal,
         DraggableFloatingButton,
-        ConfigModal
+        ConfigModal,
+        ModelComparisonPanel
     },
 
     data() {
@@ -45,11 +69,21 @@ export default {
             predictionY: [],
             redirectingToRuxailab: false,
             savingCalib: false,
+            activeCanvasModel: null,
+            compareModel: null,
+            activeSplit: 'leave_one_point_out',
+            useComparisonCanvas: false,
+            comparePatternOverlay: [],
         }
     },
 
     async mounted() {
         await this.verifyFromRuxailab()
+        if (this.modelComparison && this.modelComparison.selected_model) {
+            this.activeCanvasModel = this.modelComparison.selected_model
+        } else {
+            this.activeCanvasModel = this.$store.state.calibration.models || 'Linear Regression'
+        }
         this.applyCalibResult()
         this.initCanvas()
         this.drawCalibPoints()
@@ -77,6 +111,9 @@ export default {
         calibValidationResult() {
             return this.$store.state.predict.calibValidationResult
         },
+        modelComparison() {
+            return this.calibValidationResult?.model_comparison || null
+        },
         circleIrisPoints() {
             return this.$store.state.calibration.runtime.circleIrisPoints
         },
@@ -95,44 +132,46 @@ export default {
     },
 
     methods: {
-        applyCalibResult() {
-            if (!this.calibValidationResult) {
-                console.warn('❌ calibValidationResult is null/undefined')
-                return
+        getViewportScale() {
+            const ds = this.modelComparison?.dataset
+            if (ds && ds.screen_width && ds.screen_height && this.pattern.some(p => p.rawX != null)) {
+                return {
+                    sx: window.innerWidth / ds.screen_width,
+                    sy: window.innerHeight / ds.screen_height,
+                }
             }
+            return { sx: 1, sy: 1 }
+        },
 
-            console.log('✅ calibValidationResult found:', this.calibValidationResult)
+        extractPointsFromMap(sourceMap) {
+            if (!sourceMap) return []
+            const { sx, sy } = this.getViewportScale()
 
-            const adapted = this.pattern.map((p, idx) => {
-                // FIX: Instead of looking for an exact key match, iterate through the object
-                // and find the closest point
+            return this.pattern.map((p, idx) => {
                 let bestData = null
                 let minDistance = Infinity
+                const targetX = p.rawX != null ? p.rawX : p.x
+                const targetY = p.rawY != null ? p.rawY : p.y
 
-                // Iterate through the X keys from the JSON returned by Python
-                Object.keys(this.calibValidationResult).forEach(xStr => {
+                Object.keys(sourceMap).forEach(xStr => {
+                    if (!/^-?\d+(\.\d+)?$/.test(xStr)) return
+                    const innerObj = sourceMap[xStr]
+                    if (!innerObj || typeof innerObj !== 'object' || Array.isArray(innerObj)) return
                     const xVal = parseFloat(xStr)
 
-                    Object.keys(this.calibValidationResult[xStr]).forEach(yStr => {
+                    Object.keys(innerObj).forEach(yStr => {
+                        if (!/^-?\d+(\.\d+)?$/.test(yStr)) return
                         const yVal = parseFloat(yStr)
-
-                        // Calculate the distance between the layout point
-                        // and the JSON key coordinates
-                        const dist = Math.hypot(xVal - p.x, yVal - p.y)
-
-                        // Increased tolerance from 5 to 50 pixels
-                        // to absorb backend scaling variations
+                        const dist = Math.hypot(xVal - targetX, yVal - targetY)
                         if (dist < minDistance && dist < 50) {
                             minDistance = dist
-                            bestData = this.calibValidationResult[xStr][yStr]
+                            bestData = innerObj[yStr]
                         }
                     })
                 })
 
                 if (!bestData) {
-                    console.warn(
-                        `⚠️ No nearby data found for point ${idx} (x=${p.x}, y=${p.y})`
-                    )
+                    console.warn(`⚠️ No nearby data found for point ${idx} (x=${p.x}, y=${p.y})`)
                     return {
                         ...p,
                         predictionX: [],
@@ -142,21 +181,80 @@ export default {
                     }
                 }
 
-                console.log(
-                    `✅ Data successfully retrieved for point ${idx}:`,
-                    bestData
-                )
-
                 return {
                     ...p,
-                    predictionX: bestData.predicted_x || [],
-                    predictionY: bestData.predicted_y || [],
+                    predictionX: (bestData.predicted_x || []).map(v => v * sx),
+                    predictionY: (bestData.predicted_y || []).map(v => v * sy),
                     precision: bestData.PrecisionSD,
                     accuracy: bestData.Accuracy
                 }
             })
+        },
 
+        getModelPointsMap(modelName) {
+            if (!this.modelComparison || !this.modelComparison.models) return null
+            const entry = this.modelComparison.models.find(m => m.model_name === modelName)
+            if (!entry) return null
+            const splitObj = entry[this.activeSplit] || entry.stratified_80_20
+            return splitObj ? splitObj.points_map : null
+        },
+
+        applyCalibResult() {
+            if (!this.calibValidationResult) {
+                console.warn('❌ calibValidationResult is null/undefined')
+                return
+            }
+
+            let sourceMap = this.calibValidationResult
+            if (this.useComparisonCanvas && this.activeCanvasModel && this.modelComparison) {
+                const compMap = this.getModelPointsMap(this.activeCanvasModel)
+                if (compMap) sourceMap = compMap
+            }
+
+            const adapted = this.extractPointsFromMap(sourceMap)
             this.$store.commit('setCalibrationPattern', adapted)
+
+            if (this.compareModel && this.modelComparison) {
+                const cmpMap = this.getModelPointsMap(this.compareModel)
+                this.comparePatternOverlay = cmpMap ? this.extractPointsFromMap(cmpMap) : []
+            } else {
+                this.comparePatternOverlay = []
+            }
+        },
+
+        handleChangeCanvasModel(modelName) {
+            this.activeCanvasModel = modelName
+            this.useComparisonCanvas = true
+            if (this.compareModel === modelName) {
+                this.compareModel = null
+            }
+            this.applyCalibResult()
+            this.drawCalibPoints()
+        },
+
+        handleChangeCompareModel(modelName) {
+            this.compareModel = modelName || null
+            if (this.compareModel) {
+                this.useComparisonCanvas = true
+            }
+            this.applyCalibResult()
+            this.drawCalibPoints()
+        },
+
+        handleChangeSplit(splitName) {
+            this.activeSplit = splitName
+            if (this.useComparisonCanvas) {
+                this.applyCalibResult()
+                this.drawCalibPoints()
+            }
+        },
+
+        handleResetToSelected() {
+            this.activeCanvasModel = this.modelComparison?.selected_model || 'Linear Regression'
+            this.compareModel = null
+            this.useComparisonCanvas = false
+            this.applyCalibResult()
+            this.drawCalibPoints()
         },
 
         async verifyFromRuxailab() {
@@ -227,36 +325,67 @@ export default {
             const pointSize = 3.5
             this.initCanvas()
             for (var i = 0; i < this.pattern.length; i++) {
-                // calib points
+                const pt = this.pattern[i]
                 const isSelected = this.mockPattern.some(
-                    (p) => p.x === this.pattern[i].x && p.y === this.pattern[i].y
+                    (p) => p.x === pt.x && p.y === pt.y
                 )
-                const crossColor = isSelected ? 'black' : 'grey'
-                const dashColor = isSelected ? 'green' : 'red'
-                const pointsColor = isSelected ? 'green' : 'orange'
-                const centroidColor = isSelected ? 'rgba(0, 0, 255, 0.3)' : 'rgba(128, 128, 128, 0.3)'
-                const deniedPointColor = isSelected ? 'blue' : 'red'
+                const crossColor = isSelected ? 'black' : '#37474f'
+                const dashColor = this.compareModel ? '#1565c0' : (isSelected ? 'green' : 'red')
+                const pointsColor = this.compareModel ? 'rgba(21, 101, 192, 0.72)' : (isSelected ? 'green' : 'orange')
+                const centroidColor = this.compareModel ? 'rgba(21, 101, 192, 0.25)' : (isSelected ? 'rgba(0, 0, 255, 0.3)' : 'rgba(128, 128, 128, 0.3)')
+                const deniedPointColor = this.compareModel ? 'rgba(21, 101, 192, 0.35)' : (isSelected ? 'blue' : 'red')
 
-                this.drawCalibMarks(this.pattern[i].x, this.pattern[i].y, 30, crossColor)
-                var sumX = 0;
-                var sumY = 0;
-                var count = 0;
-                for (var a = 0; a < this.pattern[i].predictionX.length; a++) {
-                    // predicted points
-                    const distance = this.euclidianDistance(this.pattern[i].x, this.pattern[i].predictionX[a], this.pattern[i].y, this.pattern[i].predictionY[a])
+                this.drawCalibMarks(pt.x, pt.y, 24, crossColor)
+                var sumX = 0
+                var sumY = 0
+                var count = 0
+                var allSumX = 0
+                var allSumY = 0
+                const totalLen = pt.predictionX ? pt.predictionX.length : 0
+
+                for (var a = 0; a < totalLen; a++) {
+                    const px = pt.predictionX[a]
+                    const py = pt.predictionY[a]
+                    allSumX += px
+                    allSumY += py
+                    const distance = this.euclidianDistance(pt.x, px, pt.y, py)
                     if (distance <= this.threshold) {
-                        this.drawPoints(this.pattern[i].predictionX[a], this.pattern[i].predictionY[a], pointSize, pointsColor)
-                        sumX += this.pattern[i].predictionX[a];
-                        sumY += this.pattern[i].predictionY[a];
+                        this.drawPoints(px, py, pointSize, pointsColor)
+                        sumX += px
+                        sumY += py
                         count++
                     } else {
-                        this.drawPoints(this.pattern[i].predictionX[a], this.pattern[i].predictionY[a], pointSize, deniedPointColor)
+                        this.drawPoints(px, py, pointSize, deniedPointColor)
                     }
                 }
-                var centroidX = sumX / count;
-                var centroidY = sumY / count;
-                this.drawDash(centroidX, centroidY, this.pattern[i].x, this.pattern[i].y, dashColor)
-                this.drawCentroid(centroidX, centroidY, 1 + this.pattern[i].precision * 25.4, centroidColor)
+                if (totalLen > 0) {
+                    const centroidX = count > 0 ? sumX / count : allSumX / totalLen
+                    const centroidY = count > 0 ? sumY / count : allSumY / totalLen
+                    const radius = Math.min(Math.max(10, (Number(pt.precision) || 0) * 0.4), 55)
+                    this.drawDash(centroidX, centroidY, pt.x, pt.y, dashColor)
+                    this.drawCentroid(centroidX, centroidY, radius, centroidColor)
+                }
+
+                if (this.comparePatternOverlay && this.comparePatternOverlay[i]) {
+                    const cmpPt = this.comparePatternOverlay[i]
+                    const cmpLen = cmpPt.predictionX ? cmpPt.predictionX.length : 0
+                    if (cmpLen > 0) {
+                        let cmpSumX = 0
+                        let cmpSumY = 0
+                        for (let b = 0; b < cmpLen; b++) {
+                            const cpx = cmpPt.predictionX[b]
+                            const cpy = cmpPt.predictionY[b]
+                            cmpSumX += cpx
+                            cmpSumY += cpy
+                            this.drawPoints(cpx, cpy, 3.0, 'rgba(216, 67, 21, 0.55)')
+                        }
+                        const cmpCx = cmpSumX / cmpLen
+                        const cmpCy = cmpSumY / cmpLen
+                        const cmpRadius = Math.min(Math.max(10, (Number(cmpPt.precision) || 0) * 0.4), 55)
+                        this.drawDash(cmpCx, cmpCy, pt.x, pt.y, '#d84315')
+                        this.drawCentroid(cmpCx, cmpCy, cmpRadius, 'rgba(216, 67, 21, 0.22)')
+                    }
+                }
             }
         },
         async saveCalib() {
@@ -364,10 +493,19 @@ export default {
 
 .button-overlay {
     position: fixed;
-    bottom: 24px;
-    left: 50%;
-    transform: translateX(-50%);
+    bottom: 20px;
+    left: 24px;
     display: flex;
     gap: 12px;
+    z-index: 20;
+}
+
+.active-model-badge {
+    position: fixed;
+    top: 16px;
+    left: 20px;
+    z-index: 25;
+    display: flex;
+    align-items: center;
 }
 </style>

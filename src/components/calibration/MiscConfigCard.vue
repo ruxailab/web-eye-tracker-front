@@ -29,8 +29,7 @@
                 <div class="custom-outline note-box">
                     <v-icon small color="info" class="mr-2">mdi-information</v-icon>
                     <span class="note-text">
-                        <strong>Note:</strong> The default model is Linear Regression. 
-                        Some models may take longer to train. Please be patient during processing.
+                        <strong>Note:</strong> Your chosen model is displayed first on the results canvas, and all 12 candidate models are evaluated together so you can compare them right on the post-calibration screen.
                     </span>
                 </div>
             </v-card>
@@ -46,7 +45,20 @@ export default {
             pointColor: '#000000FF',
             customColors: false,
             selectedModel: 'Linear Regression',
-            modelOptions: ['Linear Regression', 'Ridge Regression', 'Lasso Regression', 'Elastic Net', 'Bayesian Ridge', 'SGD Regressor', 'Support Vector Regressor']
+            modelOptions: [
+                'Linear Regression',
+                'Ridge Regression',
+                'Polynomial Ridge (deg 2)',
+                'Huber Regressor (deg 2)',
+                'Lasso Regression',
+                'Elastic Net',
+                'Bayesian Ridge',
+                'SGD Regressor',
+                'Support Vector Regressor (Linear)',
+                'Support Vector Regressor (RBF)',
+                'Support Vector Regressor (Poly)',
+                'Random Forest Regressor'
+            ]
         }
     },
     watch: {
