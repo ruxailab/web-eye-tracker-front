@@ -272,7 +272,7 @@ test('rejects missing and malformed snapshots instead of restoring blank data', 
   assert.throws(() => session.readPostCalibrationSession(sessionId), /Invalid post-calibration session/);
 });
 
-test('settings offer all-point recalibration and the appropriate save action', () => {
+test('settings distinguish all-point recalibration from unavailable selected-point recalibration', () => {
   const Vue = require('vue');
   const find = (node, className) => {
     if (!node) return null;
@@ -287,21 +287,28 @@ test('settings offer all-point recalibration and the appropriate save action', (
   const oldWindow = global.window;
   global.window = { removeEventListener() {} };
   try {
-    for (const [fromDashboard, integrated, saving] of [
-      [false, false, false], [true, false, false], [false, true, false], [false, false, true],
+    for (const [fromDashboard, integrated, saving, selected] of [
+      [false, false, false, 0], [true, false, false, 0], [false, true, false, 0],
+      [false, false, true, 0], [false, false, false, 1],
     ]) {
       const vm = new Vue({
         ...loadConfigModal(),
         propsData: { integrated, saving, saveError: 'Save failed' },
         beforeCreate() {
-          this.$store = { state: { calibration: { threshold: 200, mockPattern: [], fromDashboard } } };
+          this.$store = {
+            state: { calibration: { threshold: 200, mockPattern: Array(selected).fill({}), fromDashboard } },
+          };
         },
       });
       const rendered = vm._render();
       const recalibrate = find(rendered, 'recalibrate-all-button');
+      const selectedButton = find(rendered, 'recalibrate-selected-button');
       const save = find(rendered, 'save-calibration-button');
       assert.ok(recalibrate);
       assert.equal(recalibrate.data.attrs.disabled, saving);
+      assert.ok('disabled' in selectedButton.data.attrs);
+      assert.ok(text(rendered).includes(`${selected} selected.`));
+      assert.ok(text(rendered).includes('Recalibrating only selected points is not available yet'));
       assert.equal(Boolean(save), !fromDashboard);
       if (save) assert.equal(save.data.attrs.disabled, saving);
       assert.equal(text(rendered).includes('Save failed'), !fromDashboard);

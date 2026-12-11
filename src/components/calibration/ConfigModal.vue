@@ -18,12 +18,25 @@
 
                 <v-divider class="my-3" />
                 <div class="text-subtitle-1 font-weight-medium">Recalibrate</div>
-                <p class="mt-1 mb-2">
-                    Return to the previous screen to recalibrate all configured points.
-                    {{ mockPattern.length }} selected on the board; selections do not limit recalibration.
-                </p>
-                <v-btn class="recalibrate-all-button text-none" color="primary" outlined
-                    :disabled="saving" @click="recalibrate">Recalibrate all points</v-btn>
+                <v-card outlined class="pa-3 mt-2">
+                    <div class="text-subtitle-2">All points</div>
+                    <p class="mt-1 mb-2">Return to the previous screen to recalibrate every configured point.</p>
+                    <v-btn class="recalibrate-all-button text-none" color="primary" outlined
+                        :disabled="saving" @click="recalibrate">Recalibrate all points</v-btn>
+                </v-card>
+                <v-card outlined class="pa-3 mt-2">
+                    <div class="d-flex align-center flex-wrap">
+                        <span class="text-subtitle-2">Selected points</span>
+                        <v-chip class="ml-2" small>Not available</v-chip>
+                    </div>
+                    <p class="mt-1 mb-2">
+                        {{ mockPattern.length }} selected. Recalibrating only selected points is not available yet;
+                        selection currently only highlights points on the board.
+                    </p>
+                    <v-btn class="recalibrate-selected-button text-none" outlined disabled>
+                        Recalibrate selected points
+                    </v-btn>
+                </v-card>
 
                 <v-divider class="my-3" />
                 <div class="text-subtitle-1 font-weight-medium">Save results</div>

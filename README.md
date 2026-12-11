@@ -255,7 +255,8 @@ by the backend before saving cannot be displayed.
 The settings menu adjusts the prediction distance threshold, offers a return
 to the previous screen to recalibrate all configured points, and provides the
 standalone save action. Selecting points highlights them on the board; it does
-not limit the points collected during recalibration.
+not limit the points collected during recalibration. Recalibrating only
+selected points is not currently available.
 
 The post-calibration screen keeps its current data in the browser's
 `sessionStorage` so it can recover after a refresh, including before saving.
