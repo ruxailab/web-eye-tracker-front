@@ -342,12 +342,25 @@ test('fits the reference frame and every off-screen prediction, including compar
   assert.ok(Math.abs(afterAnchor.y - before.y) < 1e-9);
 });
 
-test('labels the recorded screen above its frame and omits the label without dimensions', () => {
+test('uses saved screen dimensions and falls back to comparison dimensions', () => {
+  const referenceFrame = loadView({ current: null }).computed.referenceFrame;
+  const view = {
+    $store: { state: { calibration: { runtime: { sourceScreen: { width: 800, height: 600 } } } } },
+    modelComparison: { dataset: { screen_width: 1920, screen_height: 1080 } },
+  };
+  assert.deepEqual(referenceFrame.call(view), { width: 800, height: 600 });
+  view.$store.state.calibration.runtime.sourceScreen = null;
+  assert.deepEqual(referenceFrame.call(view), { width: 1920, height: 1080 });
+  view.modelComparison.dataset.screen_height = 0;
+  assert.equal(referenceFrame.call(view), null);
+});
+
+test('labels the recorded screen dimensions above its frame and omits the label without dimensions', () => {
   const methods = loadView({ current: null }).methods;
   const labels = [];
   const context = {
     setTransform() {}, fillRect() {}, strokeRect() {}, save() {}, restore() {},
-    measureText: () => ({ width: 40 }),
+    measureText: (text) => ({ width: text.length * 8 }),
     fillText: (...args) => labels.push(args),
   };
   const canvas = {
@@ -362,7 +375,8 @@ test('labels the recorded screen above its frame and omits the label without dim
   global.window = { devicePixelRatio: 2 };
   try {
     methods.initCanvas.call(view);
-    assert.deepEqual(labels, [['Screen', 260, 24]]);
+    const label = 'Screen (800 × 600 px)';
+    assert.deepEqual(labels, [[label, 300 - label.length * 8, 24]]);
     view.referenceFrame = null;
     methods.initCanvas.call(view);
     assert.equal(labels.length, 1);

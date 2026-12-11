@@ -231,6 +231,18 @@ test('opens an existing pattern without recalculating and clears stale results',
   assert.deepEqual(state.mockPattern, []);
 });
 
+test('preserves top-level screen dimensions when opening an existing pattern', async () => {
+  const { store } = loadStore([], { router: { push: async () => {} } });
+  let runtime;
+  await store.actions.selectCalib({
+    commit: (name, value) => { if (name === 'setRuntimeData') runtime = value; },
+    dispatch: () => { throw new Error('must not recalculate'); },
+  }, {
+    pattern: [{ x: 10, y: 20 }], screenWidth: 1920, screenHeight: 1080,
+  });
+  assert.deepEqual(runtime.sourceScreen, { width: 1920, height: 1080 });
+});
+
 test('saves and restores the Firestore comparison without leaking the integration token', async () => {
   let saved;
   const comparison = { selected_model: 'Ridge', models: [] };

@@ -307,7 +307,12 @@ export default {
       const hasPattern = pattern.length > 0;
       const savedComparison = calibData.modelComparison ?? null;
       let result = null;
-      let sourceScreen = null;
+      const savedScreen = calibData.runtime?.sourceScreen;
+      const validScreen = (screen) => Number.isFinite(screen?.width) && screen.width > 0 &&
+        Number.isFinite(screen?.height) && screen.height > 0;
+      const topLevelScreen = { width: calibData.screenWidth, height: calibData.screenHeight };
+      let sourceScreen = validScreen(savedScreen) ? savedScreen :
+        (validScreen(topLevelScreen) ? topLevelScreen : null);
       const canRecalculate = canRecalculateCalibration(calibData);
       if (!hasPattern && !canRecalculate) {
         throw new Error("Calibration data is incomplete and cannot be recalculated");
@@ -391,7 +396,7 @@ export default {
         usedPattern: pattern,
         circleIrisPoints: calibData.runtime?.circleIrisPoints ?? calibData.fixedPoints ?? [],
         calibPredictionPoints: calibData.runtime?.calibPredictionPoints ?? calibData.calibPoints ?? [],
-        sourceScreen: sourceScreen ?? calibData.runtime?.sourceScreen ?? null,
+        sourceScreen,
       });
       commit("setCalibValidationResult", result);
       commit("setFromDashboard", true);

@@ -690,7 +690,9 @@ export default {
                 ctx.setTransform(ratio, 0, 0, ratio, 0, 0)
                 ctx.fillStyle = '#37474f'
                 ctx.font = '600 13px sans-serif'
-                ctx.fillText('Screen', Math.min(view.x, rect.width - ctx.measureText('Screen').width), view.y - 6)
+                const label = `Screen (${this.referenceFrame.width} × ${this.referenceFrame.height} px)`
+                const labelX = Math.min(view.x, Math.max(0, rect.width - ctx.measureText(label).width))
+                ctx.fillText(label, labelX, view.y - 6)
                 ctx.restore()
             }
         },

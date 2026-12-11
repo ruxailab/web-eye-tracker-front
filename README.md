@@ -247,8 +247,8 @@ require a separate migration.
 The post-calibration board displays recorded targets, predictions and model
 overlays in their original coordinates. Drag to pan, scroll or use the buttons
 to zoom, click a target for details, and use **Fit all** to show the full
-available data. When available, a rectangle labeled **Screen** marks the recorded screen
-dimensions; if they are missing, only points are shown. Some older integrated
+available data. When available, a rectangle labeled **Screen** shows the recorded
+width and height in pixels; if they are missing, only points are shown.
 records contain screen dimensions rather than the original viewport size, so
 the rectangle may not exactly represent the calibration area. Points discarded
 by the backend before saving cannot be displayed.
