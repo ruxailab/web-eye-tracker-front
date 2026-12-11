@@ -50,6 +50,26 @@ function loadStore(documents, overrides = {}) {
   };
 }
 
+function loadTable() {
+  const { canRecalculateCalibration } = loadStore([]);
+  const filename = path.resolve(__dirname, '../src/components/general/CalibTable.vue');
+  const component = require('vue-template-compiler').parseComponent(fs.readFileSync(filename, 'utf8'));
+  const compiled = babel.transformSync(component.script.content, {
+    filename, configFile: false, babelrc: false,
+    plugins: ['@babel/plugin-transform-modules-commonjs'],
+  }).code;
+  const tableModule = new Module(filename, module);
+  tableModule.filename = filename;
+  tableModule.paths = Module._nodeModulePaths(path.dirname(filename));
+  tableModule.require = (id) => {
+    if (id === 'firebase/app' || id === 'firebase/auth') return {};
+    if (id === '@/store/calibration') return { canRecalculateCalibration };
+    return require(id);
+  };
+  tableModule._compile(compiled, filename);
+  return { table: tableModule.exports.default, component };
+}
+
 test('lists standalone and study calibrations without inventing metrics', async () => {
   const documents = [
     { id: 'standalone', data: () => ({
@@ -377,25 +397,8 @@ test('offers a direct return to calibrations only outside the RUXAILAB flow', ()
 });
 
 test('marks saved, recalculable and incomplete records in the table', () => {
-  const { canRecalculateCalibration } = loadStore([]);
-  const filename = path.resolve(__dirname, '../src/components/general/CalibTable.vue');
-  const component = require('vue-template-compiler').parseComponent(fs.readFileSync(filename, 'utf8'));
-  const compiled = babel.transformSync(component.script.content, {
-    filename,
-    configFile: false,
-    babelrc: false,
-    plugins: ['@babel/plugin-transform-modules-commonjs'],
-  }).code;
-  const tableModule = new Module(filename, module);
-  tableModule.filename = filename;
-  tableModule.paths = Module._nodeModulePaths(path.dirname(filename));
-  tableModule.require = (id) => {
-    if (id === 'firebase/app' || id === 'firebase/auth') return {};
-    if (id === '@/store/calibration') return { canRecalculateCalibration };
-    return require(id);
-  };
-  tableModule._compile(compiled, filename);
-  const { canView, detailStatus, formatCreatedAt, calibrationOrigin } = tableModule.exports.default.methods;
+  const { table, component } = loadTable();
+  const { canView, detailStatus, formatCreatedAt, formatTableValue, calibrationOrigin } = table.methods;
   const iris = { left_iris_x: 0.1, left_iris_y: 0.2, right_iris_x: 0.3, right_iris_y: 0.4 };
   const recalculable = {
     fixedPoints: [{ ...iris, point_x: 10, point_y: 20 }],
@@ -406,22 +409,109 @@ test('marks saved, recalculable and incomplete records in the table', () => {
   assert.equal(canView(recalculable), true);
   assert.equal(detailStatus({}), 'Insufficient data');
   assert.equal(canView({}), false);
-  assert.ok(tableModule.exports.default.data().headers.some((header) => header.value === 'createdAt'));
+  assert.ok(table.data().headers.some((header) => header.value === 'createdAt'));
   assert.match(component.template.content, /formatCreatedAt\(item\.createdAt\)/);
   const date = new Date('2024-01-02T03:04:05Z');
   assert.equal(formatCreatedAt({ toDate: () => date }), date.toLocaleString());
   assert.equal(formatCreatedAt(undefined), '-');
   assert.equal(formatCreatedAt({ toDate: () => new Date('invalid') }), '-');
+  assert.ok(table.data().headers.some((header) => header.value === 'studyId'));
+  assert.equal(formatTableValue(null, 'studyId'), '-');
+  assert.equal(formatTableValue(undefined, 'model'), '-');
+  assert.equal(formatTableValue('  ', 'calibName'), '-');
+  assert.equal(formatTableValue('00123', 'studyId'), '00123');
+  assert.equal(formatTableValue(0, 'averageAccuracy'), '0.00');
   assert.equal(calibrationOrigin({ source: 'standalone' }), 'Eye Lab');
   assert.equal(calibrationOrigin({ sessionId: 'session', studyId: 'study' }), 'RUXAILAB');
   assert.equal(calibrationOrigin({ source: 'ruxailab' }), 'RUXAILAB');
   assert.equal(calibrationOrigin({ source: 'other', sessionId: 'session', studyId: 'study' }), 'Unknown');
   assert.equal(calibrationOrigin({}), 'Unknown');
   const integrated = { sessionId: 'session', studyId: 'study' };
-  assert.deepEqual(tableModule.exports.default.computed.filteredCalibrations.call({
+  assert.deepEqual(table.computed.filteredCalibrations.call({
     search: 'ruxailab', calibrations: [{ source: 'standalone' }, integrated], calibrationOrigin,
+    filterValue: table.methods.filterValue, filters: table.data().filters, invalidDateRange: false,
   }), [integrated]);
-  assert.ok(tableModule.exports.default.data().headers.some((header) => header.value === 'origin'));
-  assert.match(component.template.content, /<v-chip v-if="header\.value === 'origin'"/);
+  assert.ok(table.data().headers.some((header) => header.value === 'origin'));
+  assert.match(component.template.content, /<v-chip v-else-if="header\.value === 'origin'"/);
+  assert.ok(table.data().headers.some((header) =>
+    header.value === 'actions' && header.text === 'Actions' && !header.sortable));
+  assert.match(component.template.content, /v-if="header\.value === 'actions'"/);
+});
+
+test('combines search, origin, model, point count, study, details and inclusive local dates', () => {
+  const { table } = loadTable();
+  const timestamp = (day, hour = 12) => ({ toDate: () => new Date(2026, 11, day, hour) });
+  const records = [
+    { source: 'ruxailab', model: 'Ridge', pointNumber: 9, studyId: '001', pattern: [{}], createdAt: timestamp(11, 23) },
+    { source: 'ruxailab', model: 'Ridge', pointNumber: 9, studyId: '002', pattern: [{}], createdAt: timestamp(11) },
+    { source: 'standalone', model: 'Ridge', pointNumber: 9, studyId: '001', pattern: [{}], createdAt: timestamp(11) },
+    { source: 'ruxailab', model: 'Ridge', pointNumber: 9, studyId: '001', pattern: [{}], createdAt: timestamp(12) },
+    { source: 'ruxailab', model: 'Ridge', pointNumber: 9, studyId: '001', pattern: [{}] },
+  ];
+  const context = { ...table.data(), ...table.methods, calibrations: records };
+  Object.defineProperties(context, {
+    invalidDateRange: { get: () => table.computed.invalidDateRange.call(context) },
+    filterOptions: { get: () => table.computed.filterOptions.call(context) },
+    filtered: { get: () => table.computed.filteredCalibrations.call(context) },
+  });
+  assert.equal(context.filtered.length, 5);
+  context.search = 'ridge';
+  Object.assign(context.filters, {
+    origin: JSON.stringify('RUXAILAB'), model: JSON.stringify('Ridge'),
+    pointNumber: JSON.stringify('9'), studyId: JSON.stringify('001'),
+    details: JSON.stringify('Saved'), fromDate: '2026-12-11', toDate: '2026-12-11',
+  });
+  assert.deepEqual(context.filtered, [records[0]]);
+  context.filters.toDate = '2026-12-10';
+  assert.equal(context.invalidDateRange, true);
+  assert.deepEqual(context.filtered, []);
+  context.clearFilters();
+  assert.equal(context.search, '');
+  assert.equal(context.filtered.length, 5);
+});
+
+test('offers missing-field filters without confusing a literal dash with missing data', () => {
+  const { table } = loadTable();
+  const records = [
+    { studyId: null, model: '', pointNumber: null },
+    { studyId: '-', model: 'Ridge', pointNumber: 0 },
+  ];
+  const context = { ...table.data(), ...table.methods, calibrations: records };
+  Object.defineProperty(context, 'invalidDateRange', { get: () => table.computed.invalidDateRange.call(context) });
+  const options = table.computed.filterOptions.call(context);
+  assert.deepEqual(options.studyId, [
+    { text: '-', value: '"-"' }, { text: 'No data', value: 'null' },
+  ]);
+  context.filters.studyId = 'null';
+  assert.deepEqual(table.computed.filteredCalibrations.call(context), [records[0]]);
+  context.filters.studyId = '"-"';
+  assert.deepEqual(table.computed.filteredCalibrations.call(context), [records[1]]);
+  context.filters.studyId = null;
+  context.filters.pointNumber = '"0"';
+  assert.deepEqual(table.computed.filteredCalibrations.call(context), [records[1]]);
+});
+
+test('sorts timestamps and numeric columns in both directions, including zeros and missing values', () => {
+  const { table } = loadTable();
+  const { sortItems } = require('vuetify/es5/util/helpers');
+  const headers = table.data().headers;
+  const sorters = Object.fromEntries(headers.filter((header) => header.sort).map((header) => [header.value, header.sort]));
+  const timestamp = (millis) => ({ toMillis: () => millis });
+  const records = [
+    { id: 'large', createdAt: timestamp(3000), pointNumber: 10, averageAccuracy: 10, averagePrecision: 10 },
+    { id: 'missing', createdAt: null, pointNumber: '', averageAccuracy: null, averagePrecision: ' ' },
+    { id: 'zero', createdAt: timestamp(1000), pointNumber: 0, averageAccuracy: 0, averagePrecision: 0 },
+    { id: 'small', createdAt: timestamp(2000), pointNumber: '2', averageAccuracy: 2, averagePrecision: 2 },
+  ];
+  for (const field of ['createdAt', 'pointNumber', 'averageAccuracy', 'averagePrecision']) {
+    const header = headers.find((entry) => entry.value === field);
+    assert.notEqual(header.sortable, false);
+    assert.deepEqual(sortItems([...records], [field], [false], 'en', sorters).map((row) => row.id),
+      ['missing', 'zero', 'small', 'large']);
+    assert.deepEqual(sortItems([...records], [field], [true], 'en', sorters).map((row) => row.id),
+      ['large', 'small', 'zero', 'missing']);
+  }
+  assert.match(headers.find((header) => header.value === 'averageAccuracy').text, /\(px\)/);
+  assert.match(headers.find((header) => header.value === 'averagePrecision').text, /\(px\)/);
 });
 

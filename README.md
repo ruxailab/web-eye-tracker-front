@@ -229,6 +229,10 @@ Standalone users sign in or create an email/password account. Their saved
 calibrations carry their Firebase UID and a server-generated `createdAt` timestamp,
 and the dashboard queries only that UID. Existing records without `createdAt`
 are listed after dated records.
+The dashboard combines search with filters for origin, model, point count,
+study ID, detail availability and creation date. Date boundaries are inclusive
+in the browser's local time; records without a creation date are excluded only
+when a date filter is active.
 Firestore rules also enforce ownership. For records without a saved calibration
 pattern, the table indicates whether the available samples can be recalculated
 on opening; incomplete records cannot be opened. Recalculated results may differ

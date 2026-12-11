@@ -2,7 +2,7 @@
     <div class="scroll-container">
         <v-alert v-if="restoreError" type="error" prominent>
             {{ restoreError }}
-            <v-btn v-if="!redirectingToRuxailab" text to="/dashboard">All Calibrations</v-btn>
+            <v-btn v-if="!redirectingToRuxailab" text to="/dashboard">My Calibrations</v-btn>
         </v-alert>
         <template v-else>
         <canvas id="canvas" style="width: 100%; height: 100%;" @click="handleCanvasClick" />
@@ -10,7 +10,7 @@
         <v-btn v-if="$route.query.redirectingToRuxailab !== 'true'" class="back-to-calibrations"
             color="primary" to="/dashboard">
             <v-icon left>mdi-arrow-left</v-icon>
-            All Calibrations
+            My Calibrations
         </v-btn>
 
         <div v-if="modelComparison" class="active-model-badge">
@@ -175,7 +175,7 @@ export default {
                 console.error('Could not restore calibration:', error)
                 this.restoreError = this.redirectingToRuxailab
                     ? 'Could not restore this calibration. Please reopen it from RUXAILAB.'
-                    : 'Could not restore this calibration. Return to All Calibrations or start a new one.'
+                    : 'Could not restore this calibration. Return to My Calibrations or start a new one.'
                 return
             }
         } else if (this.pattern.length && !this.sessionId) {
@@ -193,7 +193,7 @@ export default {
         } else {
             this.restoreError = this.redirectingToRuxailab
                 ? 'Could not restore this calibration. Please reopen it from RUXAILAB.'
-                : 'Could not restore this calibration. Return to All Calibrations or start a new one.'
+                : 'Could not restore this calibration. Return to My Calibrations or start a new one.'
             return
         }
         await this.$nextTick()
