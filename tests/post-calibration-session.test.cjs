@@ -22,6 +22,8 @@ function loadModule(filename, source, dependencies = {}) {
 
 const serviceFile = path.resolve(__dirname, '../src/services/postCalibrationSession.js');
 const session = loadModule(serviceFile, fs.readFileSync(serviceFile, 'utf8'));
+const boardFile = path.resolve(__dirname, '../src/services/calibrationBoard.js');
+const board = loadModule(boardFile, fs.readFileSync(boardFile, 'utf8'));
 const sessionId = '1'.repeat(32);
 
 function loadView(user) {
@@ -29,13 +31,22 @@ function loadView(user) {
   const source = compiler.parseComponent(fs.readFileSync(filename, 'utf8')).script.content;
   return loadModule(filename, source, {
     '@/components/calibration/PointModal.vue': {},
-    '@/components/general/DraggableFloatingButton.vue': {},
     '@/components/calibration/ConfigModal.vue': {},
     '@/components/calibration/ModelComparisonPanel.vue': {},
     '@/services/postCalibrationSession': session,
+    '@/services/calibrationBoard': board,
     'firebase/app': { auth: () => ({ currentUser: user.current }) },
     'firebase/auth': {},
   }).default;
+}
+
+function loadConfigModal() {
+  const filename = path.resolve(__dirname, '../src/components/calibration/ConfigModal.vue');
+  const component = compiler.parseComponent(fs.readFileSync(filename, 'utf8'));
+  const options = loadModule(filename, component.script.content, {
+    '@/components/general/Slider.vue': {},
+  }).default;
+  return { ...options, ...compiler.compileToFunctions(component.template.content) };
 }
 
 function memoryStorage() {
@@ -57,6 +68,7 @@ function makeStore(calibration = {}) {
     if (name === 'setStudyId') store.state.calibration.studyId = value;
     if (name === 'setUserId') store.state.calibration.userId = value;
     if (name === 'setRuntimeData') store.state.calibration.runtime = value;
+    if (name === 'setCalibrationPattern') store.state.calibration.runtime.usedPattern = value;
     if (name === 'setCalibValidationResult') store.state.predict.calibValidationResult = value;
     if (name === 'setIntegrationToken') store.state.calibration.integrationToken = value;
   };
@@ -118,7 +130,7 @@ test('opens, refreshes and restores the correct calibration for each URL', async
     $store: store, $route: { query: {} }, sessionId: null,
     $router: { replace: async ({ query }) => { view.$route.query = query; } },
     $nextTick: async () => {},
-    applyCalibResult: () => {}, initCanvas: () => {}, drawCalibPoints: () => {},
+    applyCalibResult: () => {}, fitBoard: () => {}, drawCalibPoints: () => {},
     sentToRuxailab: false, redirectingToRuxailab: false,
     get pattern() { return this.$store.state.calibration.runtime.usedPattern; },
     get calibValidationResult() { return this.$store.state.predict.calibValidationResult; },
@@ -258,4 +270,178 @@ test('rejects missing and malformed snapshots instead of restoring blank data', 
   }), /matching calibration session/);
   session.savePostCalibrationSession(sessionId, { version: 1, integrated: false, calibration: {} });
   assert.throws(() => session.readPostCalibrationSession(sessionId), /Invalid post-calibration session/);
+});
+
+test('settings offer all-point recalibration and the appropriate save action', () => {
+  const Vue = require('vue');
+  const find = (node, className) => {
+    if (!node) return null;
+    if ((node.data?.staticClass || '').split(' ').includes(className)) return node;
+    for (const child of node.children || []) {
+      const match = find(child, className);
+      if (match) return match;
+    }
+    return null;
+  };
+  const text = (node) => (node?.text || '') + (node?.children || []).map(text).join('');
+  const oldWindow = global.window;
+  global.window = { removeEventListener() {} };
+  try {
+    for (const [fromDashboard, integrated, saving] of [
+      [false, false, false], [true, false, false], [false, true, false], [false, false, true],
+    ]) {
+      const vm = new Vue({
+        ...loadConfigModal(),
+        propsData: { integrated, saving, saveError: 'Save failed' },
+        beforeCreate() {
+          this.$store = { state: { calibration: { threshold: 200, mockPattern: [], fromDashboard } } };
+        },
+      });
+      const rendered = vm._render();
+      const recalibrate = find(rendered, 'recalibrate-all-button');
+      const save = find(rendered, 'save-calibration-button');
+      assert.ok(recalibrate);
+      assert.equal(recalibrate.data.attrs.disabled, saving);
+      assert.equal(Boolean(save), !fromDashboard);
+      if (save) assert.equal(save.data.attrs.disabled, saving);
+      assert.equal(text(rendered).includes('Save failed'), !fromDashboard);
+      if (!saving) {
+        let recalibrated = false;
+        vm.$on('recalib', () => { recalibrated = true; });
+        recalibrate.data.on.click();
+        assert.equal(recalibrated, true);
+        if (save) {
+          let saved = false;
+          vm.$on('save', () => { saved = true; });
+          save.data.on.click();
+          assert.equal(saved, true);
+        }
+      }
+      vm.$destroy();
+    }
+  } finally {
+    global.window = oldWindow;
+  }
+});
+
+test('fits the reference frame and every off-screen prediction, including comparison points', () => {
+  const pattern = [{ x: 100, y: 200, predictionX: [-500, 1400], predictionY: [250, 800] }];
+  const overlay = [{ x: 100, y: 200, predictionX: [50], predictionY: [-300] }];
+  const bounds = board.calibrationBounds(pattern, overlay, { width: 800, height: 600 });
+  const view = board.fitCalibrationBounds(bounds, 600, 300);
+  for (const [x, y] of [[0, 0], [800, 600], [100, 200], [-500, 250], [1400, 800], [50, -300]]) {
+    assert.ok(x * view.zoom + view.x >= 24 && x * view.zoom + view.x <= 576);
+    assert.ok(y * view.zoom + view.y >= 24 && y * view.zoom + view.y <= 276);
+  }
+  assert.equal(board.calibrationBounds([], [], null), null);
+  const anchor = { x: 125, y: 70 };
+  const before = board.calibrationWorldPoint(view, anchor.x, anchor.y);
+  const after = board.zoomCalibrationView(view, anchor.x, anchor.y, view.zoom * 2);
+  const afterAnchor = board.calibrationWorldPoint(after, anchor.x, anchor.y);
+  assert.ok(Math.abs(afterAnchor.x - before.x) < 1e-9);
+  assert.ok(Math.abs(afterAnchor.y - before.y) < 1e-9);
+});
+
+test('labels the recorded screen above its frame and omits the label without dimensions', () => {
+  const methods = loadView({ current: null }).methods;
+  const labels = [];
+  const context = {
+    setTransform() {}, fillRect() {}, strokeRect() {}, save() {}, restore() {},
+    measureText: () => ({ width: 40 }),
+    fillText: (...args) => labels.push(args),
+  };
+  const canvas = {
+    getBoundingClientRect: () => ({ width: 300, height: 200 }),
+    getContext: () => context,
+  };
+  const view = {
+    $refs: { calibrationCanvas: canvas }, boardView: { zoom: 0.5, x: 270, y: 30 },
+    referenceFrame: { width: 800, height: 600 }, backgroundColor: '#fff',
+  };
+  const oldWindow = global.window;
+  global.window = { devicePixelRatio: 2 };
+  try {
+    methods.initCanvas.call(view);
+    assert.deepEqual(labels, [['Screen', 260, 24]]);
+    view.referenceFrame = null;
+    methods.initCanvas.call(view);
+    assert.equal(labels.length, 1);
+  } finally {
+    global.window = oldWindow;
+  }
+});
+
+test('pans and zooms without opening a point, then selects the correct point in transformed coordinates', () => {
+  const methods = loadView({ current: null }).methods;
+  const rect = { left: 20, top: 30, width: 600, height: 300 };
+  let captured = false;
+  const canvas = {
+    getBoundingClientRect: () => rect,
+    setPointerCapture: () => { captured = true; },
+    hasPointerCapture: () => captured,
+    releasePointerCapture: () => { captured = false; },
+  };
+  let opened = null;
+  const view = {
+    $refs: { calibrationCanvas: canvas },
+    pattern: [{ x: 100, y: 200, predictionX: [-100], predictionY: [300] }],
+    comparePatternOverlay: [], referenceFrame: { width: 800, height: 600 },
+    boardView: { zoom: 1, x: 0, y: 0 }, boardFitZoom: 1, panGesture: null,
+    drawCalibPoints: () => {},
+    callModal: (point, index) => { opened = { point, index }; },
+    euclidianDistance: methods.euclidianDistance,
+  };
+  view.handleCanvasClick = methods.handleCanvasClick.bind(view);
+  methods.fitBoard.call(view);
+  const before = board.calibrationWorldPoint(view.boardView, 300, 150);
+  methods.zoomBoard.call(view, 300, 150, 1.25);
+  const after = board.calibrationWorldPoint(view.boardView, 300, 150);
+  assert.ok(Math.abs(after.x - before.x) < 1e-9);
+  assert.ok(Math.abs(after.y - before.y) < 1e-9);
+  const event = { button: 0, pointerId: 1, clientX: 100, clientY: 100, currentTarget: canvas };
+  const startX = view.boardView.x;
+  methods.startPan.call(view, event);
+  methods.movePan.call(view, { ...event, clientX: 140, clientY: 120 });
+  methods.endPan.call(view, { ...event, clientX: 140, clientY: 120 });
+  assert.equal(view.boardView.x, startX + 40);
+  assert.equal(opened, null);
+  const target = {
+    ...event,
+    clientX: rect.left + view.boardView.x + 100 * view.boardView.zoom,
+    clientY: rect.top + view.boardView.y + 200 * view.boardView.zoom,
+  };
+  methods.startPan.call(view, target);
+  methods.endPan.call(view, target);
+  assert.equal(opened.index, 0);
+  assert.equal(opened.point, view.pattern[0]);
+});
+
+test('restores legacy scaled points to original coordinates before applying predictions', async () => {
+  global.sessionStorage = memoryStorage();
+  const methods = loadView({ current: { uid: 'user-1', isAnonymous: false } }).methods;
+  const saved = calibration(true);
+  saved.runtime.usedPattern = [{ x: 50, y: 25, rawX: 100, rawY: 50 }];
+  const result = { '100': { '50': { predicted_x: [120], predicted_y: [60], Accuracy: 4, PrecisionSD: 2 } } };
+  session.savePostCalibrationSession(sessionId, {
+    version: 1, integrated: false, uid: 'user-1', calibration: saved, result,
+  });
+  const store = makeStore({ runtime: { usedPattern: [] } });
+  const view = {
+    $store: store, $route: { query: { session: sessionId } }, sessionId: null,
+    $nextTick: async () => {}, redirectingToRuxailab: false, useComparisonCanvas: false,
+    compareModel: null, activeCanvasModel: null, originalPattern: [],
+    fitBoard: () => {},
+    get pattern() { return this.$store.state.calibration.runtime.usedPattern; },
+    get calibValidationResult() { return this.$store.state.predict.calibValidationResult; },
+    get modelComparison() { return this.calibValidationResult?.model_comparison; },
+  };
+  view.verifyFromRuxailab = methods.verifyFromRuxailab.bind(view);
+  view.restoreSession = methods.restoreSession.bind(view);
+  view.extractPointsFromMap = methods.extractPointsFromMap.bind(view);
+  view.applyCalibResult = methods.applyCalibResult.bind(view);
+  await methods.initializeSession.call(view);
+  assert.equal(view.pattern[0].x, 100);
+  assert.equal(view.pattern[0].y, 50);
+  assert.deepEqual(view.pattern[0].predictionX, [120]);
+  assert.deepEqual(view.pattern[0].predictionY, [60]);
 });

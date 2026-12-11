@@ -244,6 +244,19 @@ the detail view indicates when the comparison is unavailable. Older
 standalone records without a trustworthy UID are not assigned automatically and
 require a separate migration.
 
+The post-calibration board displays recorded targets, predictions and model
+overlays in their original coordinates. Drag to pan, scroll or use the buttons
+to zoom, click a target for details, and use **Fit all** to show the full
+available data. When available, a rectangle labeled **Screen** marks the recorded screen
+dimensions; if they are missing, only points are shown. Some older integrated
+records contain screen dimensions rather than the original viewport size, so
+the rectangle may not exactly represent the calibration area. Points discarded
+by the backend before saving cannot be displayed.
+The settings menu adjusts the prediction distance threshold, offers a return
+to the previous screen to recalibrate all configured points, and provides the
+standalone save action. Selecting points highlights them on the board; it does
+not limit the points collected during recalibration.
+
 The post-calibration screen keeps its current data in the browser's
 `sessionStorage` so it can recover after a refresh, including before saving.
 The RUXAILAB authorization token is also kept there until the tab is closed;

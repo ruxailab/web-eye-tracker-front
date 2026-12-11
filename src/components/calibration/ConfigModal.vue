@@ -1,27 +1,52 @@
 <template>
-    <v-dialog v-model="aDialog" max-width="400px" max-height="500px">
+    <v-dialog v-model="aDialog" max-width="540px" scrollable>
         <v-card class="maincard" ref="draggableCard">
-            <div class="dragbox">
-                <v-icon class="dragicon" @mousedown="startDrag">{{ 'mdi-drag' }}</v-icon>
-                <div v-if="showInfo" class="draginfo">
-                    <v-icon class="lefticon">{{ 'mdi-menu-left' }}</v-icon>
-                    Use this icon to drag the modal
-                    <v-btn variant="outlined" @click="closeinfo">OK</v-btn>
-                </div>
-            </div>
-            <v-card-title class="headline text-center mx-auto">recalibrate</v-card-title>
+            <v-card-title class="d-flex align-center">
+                Calibration settings
+                <v-spacer />
+                <v-icon class="dragicon" title="Drag to move" @mousedown="startDrag">mdi-drag</v-icon>
+            </v-card-title>
+            <v-divider />
             <v-card-text>
-                {{ (mockPattern.length != 0) ? `using ${mockPattern.length} selected points` : `no points selected,
-                using
-                all ${pattern.length} points` }}
+                <div class="text-subtitle-1 font-weight-medium mt-4">Prediction distance</div>
+                <p class="mb-1">
+                    Predictions within this distance of their target are shown as within the threshold.
+                    Changing it updates the visualization.
+                </p>
+                <Slider :value="threshold" :min="0" :step="5" :max="1000" label="Distance threshold (px)"
+                    @input="updateThreshold" />
+
+                <v-divider class="my-3" />
+                <div class="text-subtitle-1 font-weight-medium">Recalibrate</div>
+                <p class="mt-1 mb-2">
+                    Return to the previous screen to recalibrate all configured points.
+                    {{ mockPattern.length }} selected on the board; selections do not limit recalibration.
+                </p>
+                <v-btn class="recalibrate-all-button text-none" color="primary" outlined
+                    :disabled="saving" @click="recalibrate">Recalibrate all points</v-btn>
+
+                <v-divider class="my-3" />
+                <div class="text-subtitle-1 font-weight-medium">Save results</div>
+                <p v-if="fromDashboard" class="mt-1 mb-0">
+                    This calibration is already saved in My Calibrations.
+                </p>
+                <template v-else>
+                    <p v-if="integrated" class="mt-1 mb-2">
+                        To submit to Ruxailab, use the button on the results screen.
+                        Saving to My Calibrations requires a signed-in Eye Lab account.
+                    </p>
+                    <p v-else class="mt-1 mb-2">Save this calibration to My Calibrations.</p>
+                    <v-alert v-if="saveError" type="error" dense>{{ saveError }}</v-alert>
+                    <v-btn class="save-calibration-button text-none" color="primary" :disabled="saving"
+                        :loading="saving" @click="save">Save calibration</v-btn>
+                </template>
             </v-card-text>
-            <Slider :value="threshold" :min="Number(0)" :step="5" :max="Number(1000)" label="Points Distance Threshold"
-                @input="updateThreshold" />
-            <v-card-actions class="justify-center">
-                <v-btn color="primary" text class="text-none" :disabled="fromDashboard || saving" @click="recalibrate">RECALIB</v-btn>
-                <v-btn color="primary" text class="text-none" :disabled="fromDashboard || saving" :loading="saving" @click="save">SAVE</v-btn>
-                <v-btn color="primary" text class="text-none" :disabled="saving" @click="aDialog = false">CLOSE</v-btn>
-                <v-btn color="error" text class="text-none" :disabled="saving" @click="exitToDashboard">EXIT</v-btn>
+            <v-divider />
+            <v-card-actions class="px-4 py-3">
+                <v-btn color="error" text class="text-none" :disabled="saving"
+                    @click="exitToDashboard">Exit to My Calibrations</v-btn>
+                <v-spacer />
+                <v-btn color="primary" text class="text-none" :disabled="saving" @click="aDialog = false">Close</v-btn>
             </v-card-actions>
         </v-card>
     </v-dialog>
@@ -42,6 +67,14 @@ export default {
         saving: {
             type: Boolean,
             default: false
+        },
+        integrated: {
+            type: Boolean,
+            default: false
+        },
+        saveError: {
+            type: String,
+            default: ''
         }
     },
     data() {
@@ -53,8 +86,7 @@ export default {
             initialMouseY: 0,
             initialCardX: 0,
             initialCardY: 0,
-            cardWidth: 0,
-            showInfo: true
+            cardWidth: 0
         }
     },
     watch: {
@@ -83,9 +115,6 @@ export default {
         threshold() {
             return this.$store.state.calibration.threshold;
         },
-        pattern() {
-            return this.$store.state.calibration.pattern
-        },
         mockPattern() {
             return this.$store.state.calibration.mockPattern
         },
@@ -104,7 +133,6 @@ export default {
             this.$emit('save');
         },
         startDrag(event) {
-            this.showInfo = false;
             this.isDragging = true;
             this.hasMoved = false;
             
@@ -167,13 +195,13 @@ export default {
             // This is called when user clicks without dragging
             this.$emit('click', event);
         },
-        closeinfo() {
-            this.showInfo = false;
-        },
         exitToDashboard() {
-            this.$store.commit('calibration/resetAll');
             this.$router.push('/dashboard');
         },
+    },
+    beforeDestroy() {
+        window.removeEventListener("mousemove", this.handleDrag);
+        window.removeEventListener("mouseup", this.endDrag);
     },
 }
 </script>
@@ -185,28 +213,6 @@ export default {
 }
 
 .dragicon {
-    cursor: pointer;
-}
-
-.dragbox {
-    position: absolute !important;
-    top: 20px;
-    right: 18px;
-}
-
-.draginfo {
-    position: absolute;
-    right: -330px;
-    top: 0px;
-    background-color: rgba(0, 0, 0, 0.12);
-    border-radius: 5px;
-    padding: 2px 4px;
-    color: white;
-}
-
-.lefticon {
-    position: absolute;
-    left: -6px;
-    width: 0;
+    cursor: grab;
 }
 </style>

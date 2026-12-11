@@ -1,7 +1,7 @@
 <template>
   <div class="comparison-root" v-if="comparison && comparison.models">
     <v-card v-if="!expanded" class="floating-pill elevation-6" rounded="xl">
-      <div class="d-flex align-center px-4 py-2">
+      <div class="d-flex flex-wrap align-center px-4 py-2 comparison-pill-content">
         <v-icon color="#1d5ad6" class="mr-3">mdi-chart-box-outline</v-icon>
         <div class="mr-4">
           <div class="pill-line-1">
@@ -661,12 +661,13 @@ export default {
 }
 
 .floating-pill {
-  position: fixed;
-  right: 20px;
-  bottom: 20px;
-  z-index: 25;
+  margin-top: 12px;
   background: #faf9f6 !important;
   border: 1px solid #d5d0c5;
+}
+
+.comparison-pill-content {
+  gap: 8px;
 }
 
 .pill-line-1 {

@@ -177,8 +177,8 @@ test('lists newest calibrations first without excluding records without a creati
     assert.equal(committed.setCalibValidationResult, result);
     assert.deepEqual(state.runtime.sourceScreen, { width: 1000, height: 500 });
     assert.deepEqual(state.runtime.usedPattern.map(({ x, y, rawX, rawY }) => ({ x, y, rawX, rawY })), [
-      { x: 50, y: 25, rawX: 100, rawY: 50 },
-      { x: 100, y: 75, rawX: 200, rawY: 150 },
+      { x: 100, y: 50, rawX: 100, rawY: 50 },
+      { x: 200, y: 150, rawX: 200, rawY: 150 },
     ]);
   });
 
@@ -326,7 +326,8 @@ test('keeps saved canvas points when only a model comparison is restored', () =>
   const viewModule = new Module(filename, module);
   viewModule.filename = filename;
   viewModule.paths = Module._nodeModulePaths(path.dirname(filename));
-  viewModule.require = (id) => id.startsWith('@/components/') || id === '@/services/postCalibrationSession' ? {} : require(id);
+  viewModule.require = (id) => id.startsWith('@/components/') || id === '@/services/postCalibrationSession' ||
+    id === '@/services/calibrationBoard' ? {} : require(id);
   viewModule._compile(compiled, filename);
   const methods = viewModule.exports.default.methods;
   const originalPattern = [{ x: 10, y: 20, predictionX: [12], predictionY: [22] }];
@@ -381,10 +382,12 @@ test('offers a direct return to calibrations only outside the RUXAILAB flow', ()
         accuracy: 0, dialog: false, pointNumber: 0, predictionX: [],
         predictionY: [], configDialog: false, savingCalib: false,
         sentToRuxailab: false, activeCanvasModel: null, compareModel: null,
+        boardView: { zoom: 1 }, referenceFrame: null,
       }),
       methods: Object.fromEntries([
         'handleCanvasClick', 'dialogCancel', 'select', 'configDialogCancel',
         'recalibrate', 'saveCalib', 'callConfigModal', 'sendCalibToRuxailab',
+        'startPan', 'movePan', 'endPan', 'cancelPan', 'zoomWithWheel', 'fitBoard',
       ].map((name) => [name, () => {}])),
       beforeCreate() { this.$route = { query: { redirectingToRuxailab: String(redirecting) } }; },
       render: compiled.render,
@@ -393,6 +396,7 @@ test('offers a direct return to calibrations only outside the RUXAILAB flow', ()
     return findButton(vm._render());
   };
   assert.equal(render(false).data.attrs.to, '/dashboard');
+  assert.ok('outlined' in render(false).data.attrs);
   assert.equal(render(true), null);
 });
 

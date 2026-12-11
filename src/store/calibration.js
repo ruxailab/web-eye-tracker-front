@@ -349,8 +349,8 @@ export default {
           sourceScreen = { width: screenWidth, height: screenHeight };
           pattern = Array.from(points.values(), (point) => ({
             ...point,
-            x: point.rawX * window.innerWidth / sourceScreen.width,
-            y: point.rawY * window.innerHeight / sourceScreen.height,
+            x: point.rawX,
+            y: point.rawY,
             predictionX: [],
             predictionY: [],
             precision: null,
