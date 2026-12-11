@@ -227,8 +227,11 @@ deletion.
 
 Standalone users sign in or create an email/password account. Their saved
 calibrations carry their Firebase UID and a server-generated `createdAt` timestamp,
-and the dashboard queries only that UID. Existing records without `createdAt`
-are listed after dated records.
+and the dashboard lists those records alongside study calibrations for studies
+whose `testAdmin.userDocId` matches that UID. The Participant column distinguishes
+the user's own calibrations from other participants; missing user IDs are shown
+as `-`. Creation dates are shown in local time as `dd/mm/yyyy`; existing
+records without `createdAt` are listed after dated records.
 The dashboard combines search with filters for origin, model, point count,
 study ID, detail availability and creation date. Date boundaries are inclusive
 in the browser's local time; records without a creation date are excluded only

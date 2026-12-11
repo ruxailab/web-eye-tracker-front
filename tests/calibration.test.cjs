@@ -20,12 +20,16 @@ function loadStore(documents, overrides = {}) {
     auth: () => ({ currentUser: user }),
     firestore: () => ({
       collection: (name) => {
-        assert.equal(name, 'calibrations');
+        assert.ok(['calibrations', 'tests'].includes(name));
         return {
           add: overrides.add,
           where: (...args) => {
             whereCalls.push(args);
-            return { get: async () => ({ docs: documents }) };
+            return { get: async () => {
+              if (overrides.getQuery) return overrides.getQuery(name, args);
+              if (name === 'tests') return { docs: overrides.studies || [] };
+              return { docs: args[0] === 'userId' ? documents : (overrides.studyDocuments?.[args[2]] || []) };
+            } };
           },
         };
       },
@@ -47,6 +51,7 @@ function loadStore(documents, overrides = {}) {
     store: storeModule.exports.default,
     canRecalculateCalibration: storeModule.exports.canRecalculateCalibration,
     whereCalls,
+    user,
   };
 }
 
@@ -94,7 +99,7 @@ test('lists standalone and study calibrations without inventing metrics', async 
     },
   });
 
-  assert.deepEqual(whereCalls, [['userId', '==', 'user-1']]);
+  assert.deepEqual(whereCalls, [['userId', '==', 'user-1'], ['testAdmin.userDocId', '==', 'user-1']]);
   assert.equal(result.length, 25);
   assert.equal(result[0].averageAccuracy, 3);
   assert.equal(result[0].averagePrecision, 5);
@@ -104,6 +109,56 @@ test('lists standalone and study calibrations without inventing metrics', async 
   assert.equal(result[1].averageAccuracy, null);
   assert.equal(result[1].averagePrecision, null);
   assert.equal(result[2].averageAccuracy, null);
+});
+
+test('merges own and owned-study calibrations without duplicates and identifies participants', async () => {
+  const timestamp = (millis) => ({ toMillis: () => millis });
+  const mine = { id: 'mine', data: () => ({ userId: 'user-1', studyId: 'study-1', createdAt: timestamp(100) }) };
+  const participant = { id: 'participant', data: () => ({ userId: 'participant-1', studyId: 'study-1', createdAt: timestamp(300) }) };
+  const unknown = { id: 'unknown', data: () => ({ studyId: 'study-2', createdAt: timestamp(200) }) };
+  const { store, whereCalls } = loadStore([mine], {
+    studies: [{ id: 'study-1' }, { id: 'study-2' }],
+    studyDocuments: { 'study-1': [mine, participant], 'study-2': [unknown] },
+  });
+  let result;
+  await store.actions.getAllCalibs({ commit: (name, value) => { result = value; } });
+  assert.deepEqual(whereCalls, [
+    ['userId', '==', 'user-1'], ['testAdmin.userDocId', '==', 'user-1'],
+    ['studyId', '==', 'study-1'], ['studyId', '==', 'study-2'],
+  ]);
+  assert.deepEqual(result.map(({ id, ownership }) => ({ id, ownership })), [
+    { id: 'participant', ownership: 'Participant' },
+    { id: 'unknown', ownership: null },
+    { id: 'mine', ownership: 'Mine' },
+  ]);
+});
+
+test('reports study query failures and does not commit incomplete results', async () => {
+  const { store } = loadStore([], {
+    getQuery: async (collection, args) => {
+      if (collection === 'tests') return { docs: [{ id: 'study-1' }] };
+      if (args[0] === 'studyId') throw new Error('study query failed');
+      return { docs: [] };
+    },
+  });
+  let committed = false;
+  await assert.rejects(store.actions.getAllCalibs({ commit: () => { committed = true; } }), /study query failed/);
+  assert.equal(committed, false);
+});
+
+test('does not expose results when the signed-in user changes during loading', async () => {
+  let resolveStudyQuery;
+  const { store, user } = loadStore([], {
+    getQuery: (collection) => collection === 'tests'
+      ? new Promise((resolve) => { resolveStudyQuery = resolve; })
+      : Promise.resolve({ docs: [] }),
+  });
+  let committed = false;
+  const loading = store.actions.getAllCalibs({ commit: () => { committed = true; } });
+  user.uid = 'different-user';
+  resolveStudyQuery({ docs: [] });
+  await assert.rejects(loading, /Authentication changed/);
+  assert.equal(committed, false);
 });
 
 test('lists newest calibrations first without excluding records without a creation date', async () => {
@@ -427,8 +482,8 @@ test('marks saved, recalculable and incomplete records in the table', () => {
   assert.equal(canView({}), false);
   assert.ok(table.data().headers.some((header) => header.value === 'createdAt'));
   assert.match(component.template.content, /formatCreatedAt\(item\.createdAt\)/);
-  const date = new Date('2024-01-02T03:04:05Z');
-  assert.equal(formatCreatedAt({ toDate: () => date }), date.toLocaleString());
+  const date = new Date(2024, 0, 2, 13, 4, 5);
+  assert.equal(formatCreatedAt({ toDate: () => date }), '02/01/2024, 13:04:05');
   assert.equal(formatCreatedAt(undefined), '-');
   assert.equal(formatCreatedAt({ toDate: () => new Date('invalid') }), '-');
   assert.ok(table.data().headers.some((header) => header.value === 'studyId'));
@@ -442,6 +497,11 @@ test('marks saved, recalculable and incomplete records in the table', () => {
   assert.equal(calibrationOrigin({ source: 'ruxailab' }), 'RUXAILAB');
   assert.equal(calibrationOrigin({ source: 'other', sessionId: 'session', studyId: 'study' }), 'Unknown');
   assert.equal(calibrationOrigin({}), 'Unknown');
+  assert.ok(table.data().headers.some((header) => header.value === 'ownership' && header.text === 'Participant'));
+  assert.equal(formatTableValue('Mine', 'ownership'), 'Mine');
+  assert.equal(formatTableValue('Participant', 'ownership'), 'Participant');
+  assert.equal(formatTableValue(null, 'ownership'), '-');
+  assert.match(component.template.content, /item\.source === 'standalone' && item\.ownership === 'Mine'/);
   const integrated = { sessionId: 'session', studyId: 'study' };
   assert.deepEqual(table.computed.filteredCalibrations.call({
     search: 'ruxailab', calibrations: [{ source: 'standalone' }, integrated], calibrationOrigin,

@@ -2,7 +2,7 @@
   <v-card outlined class="pa-4">
     <v-alert v-if="error" type="error" dense>{{ error }}</v-alert>
     <v-card-title class="px-1">
-      My Calibrations
+      Calibrations
       <v-spacer></v-spacer>
       <v-text-field v-model="search" append-icon="mdi-magnify" label="Search" single-line hide-details outlined
         dense></v-text-field>
@@ -44,7 +44,7 @@
                 @click="select(item)">
                 <v-icon>mdi-eye</v-icon>
               </v-btn>
-              <v-btn v-if="item.source === 'standalone'" icon color="black" @click="deleteItem(item)">
+              <v-btn v-if="item.source === 'standalone' && item.ownership === 'Mine'" icon color="black" @click="deleteItem(item)">
                 <v-icon>mdi-delete</v-icon>
               </v-btn>
             </template>
@@ -102,6 +102,7 @@ export default {
         { text: 'Name', value: 'calibName' },
         { text: 'Created at', value: 'createdAt', sort: compareTimestamps },
         { text: 'Origin', value: 'origin', sortable: false },
+        { text: 'Participant', value: 'ownership' },
         { text: 'Study ID', value: 'studyId' },
         { text: 'Point Number', value: 'pointNumber', sort: compareNumbers },
         { text: 'Model', value: 'model' },
@@ -189,7 +190,12 @@ export default {
     formatCreatedAt(value) {
       if (!value || typeof value.toDate !== 'function') return '-';
       const date = value.toDate();
-      return date instanceof Date && !Number.isNaN(date.getTime()) ? date.toLocaleString() : '-';
+      return date instanceof Date && !Number.isNaN(date.getTime())
+        ? date.toLocaleString('pt-BR', {
+          day: '2-digit', month: '2-digit', year: 'numeric',
+          hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
+        })
+        : '-';
     },
     canView(calibration) {
       return (Array.isArray(calibration.pattern) && calibration.pattern.length > 0) ||

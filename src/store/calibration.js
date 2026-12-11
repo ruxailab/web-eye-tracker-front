@@ -407,15 +407,24 @@ export default {
         const db = firebase.firestore();
         const user = firebase.auth().currentUser;
         if (!user || user.isAnonymous) throw new Error("Sign in to view calibrations");
-        console.log("Current user:", user.uid);
-        const calibrationsCollection = await db
-          .collection("calibrations")
-          .where("userId", "==", user.uid)
-          .get();
-
-        console.log("Calibrations collection retrieved:", calibrationsCollection.docs.length);
-
-        const calibrations = calibrationsCollection.docs.map((doc) => {
+        const uid = user.uid;
+        const collection = db.collection("calibrations");
+        const [own, studies] = await Promise.all([
+          collection.where("userId", "==", uid).get(),
+          db.collection("tests").where("testAdmin.userDocId", "==", uid).get(),
+        ]);
+        const documents = new Map(own.docs.map((doc) => [doc.id, doc]));
+        for (let i = 0; i < studies.docs.length; i += 10) {
+          const snapshots = await Promise.all(studies.docs.slice(i, i + 10).map((study) =>
+            collection.where("studyId", "==", study.id).get()
+          ));
+          snapshots.forEach((snapshot) => snapshot.docs.forEach((doc) => documents.set(doc.id, doc)));
+        }
+        const currentUser = firebase.auth().currentUser;
+        if (!currentUser || currentUser.isAnonymous || currentUser.uid !== uid) {
+          throw new Error("Authentication changed while loading calibrations");
+        }
+        const calibrations = Array.from(documents.values(), (doc) => {
           const data = doc.data();
           const pattern = Array.isArray(data.pattern) ? data.pattern : [];
           const average = (field) => {
@@ -434,6 +443,8 @@ export default {
             calibName: data.calibName || data.sessionId || "",
             pointNumber: data.pointNumber ?? data.k,
             model: data.models ?? data.model,
+            ownership: data.userId === uid ? "Mine" :
+              (typeof data.userId === "string" && data.userId.trim() ? "Participant" : null),
             averageAccuracy: average("accuracy"),
             averagePrecision: average("precision"),
           };
