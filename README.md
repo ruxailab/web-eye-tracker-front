@@ -70,6 +70,7 @@ VUE_APP_FIREBASE_APP_ID_DEV='your-dev-app-id'
 VUE_APP_FIREBASE_MEASUREMENT_ID_DEV='your-dev-measurement-id'
 VUE_APP_API_BASE_URL_DEV='https://api-dev.example.com'
 VUE_APP_RUXAILAB_URL_DEV='https://ruxailab-dev.example.com'
+VUE_APP_RUXAILAB_APP_URL_DEV='https://app-dev.example.com'
 ```
 
 `.env.production`
@@ -84,7 +85,16 @@ VUE_APP_FIREBASE_APP_ID_PROD='your-prod-app-id'
 VUE_APP_FIREBASE_MEASUREMENT_ID_PROD='your-prod-measurement-id'
 VUE_APP_API_BASE_URL_PROD='https://api.example.com'
 VUE_APP_RUXAILAB_URL_PROD='https://ruxailab.example.com'
+VUE_APP_RUXAILAB_APP_URL_PROD='https://app.example.com'
 ```
+
+`VUE_APP_RUXAILAB_URL_*` is the Functions base URL, while
+`VUE_APP_RUXAILAB_APP_URL_*` is the RUXAILAB frontend origin trusted for
+the calibration authorization handshake. Both applications must use the
+same Firebase project for each environment. Enable Firebase Authentication
+with email/password for standalone accounts and anonymous sign-in for
+RUXAILAB participants. Configure the Eye Lab domain as an authorized Firebase
+Auth domain.
 
 2. Deploy to the development hosting site:
 ```bash
@@ -124,8 +134,15 @@ The workflow below explains the exact communication pipeline.
 During a usability test, RUXAILAB redirects the participant to the Eye Lab URL:
 
 ```
-VUE_APP_EYE_LAB_FRONTEND_URL?auth=<userId>&test=<testId>
+VUE_APP_EYE_LAB_FRONTEND_URL/calibration/camera?auth=<userId>&test=<testId>
 ```
+
+RUXAILAB creates a short-lived, single-use authorization for its authenticated
+participant and study. The participant may be anonymously authenticated and
+does not need to sign in to Eye Lab. The parent window transfers the
+authorization to the Eye Lab popup through origin-checked `postMessage`, not
+through the URL. If the popup loses its authorization, reopen calibration
+from RUXAILAB.
 
 Eye Lab frontend then:
 
@@ -166,12 +183,15 @@ POST /api/session/calib_validation
 Payload includes (inside FormData):
 
 - `from_ruxailab`
-- `file_name` (userId)
+- `file_name`, `user_id`, and `study_id`
 - fixed circle iris points
 - calibrated iris predictions
 - `screen_height`, `screen_width`
 - `k` (calibration factor)
-- full calibration `model`
+- calibration model name
+
+When the user chooses to send the result to RUXAILAB, the request also carries
+the temporary authorization in its `Authorization` header.
 
 ---
 
@@ -181,11 +201,15 @@ If `from_ruxailab = true`, the Eye Lab backend forwards the following JSON to RU
 
 ```json
 {
-  "session_id": "<file_name>",
-  "model": { ...calibrationData },
-  "screen_height": 1080, 
+  "session_id": "<generated-session-id>",
+  "model": "Linear Regression",
+  "screen_height": 1080,
   "screen_width": 1920,
-  "k": number of points
+  "k": 9,
+  "user_id": "<participant-id>",
+  "study_id": "<study-id>",
+  "fixed_points": [],
+  "calib_points": []
 }
 ```
 
@@ -195,7 +219,36 @@ Sent to the endpoint:
 POST /receiveCalibration
 ```
 
-RUXAILAB then stores this calibration **inside the user object**, making it available for future eye-tracking tests.
+The function validates and consumes the authorization, and stores the result
+in `calibrations` with the verified participant and study IDs. The Firestore
+indexes configuration enables a TTL policy on `calibrationGrants.expiresAt`
+to clean up abandoned authorizations; expiry is enforced even before TTL
+deletion.
+
+Standalone users sign in or create an email/password account. Their saved
+calibrations carry their Firebase UID and a server-generated `createdAt` timestamp,
+and the dashboard queries only that UID. Existing records without `createdAt`
+are listed after dated records.
+Firestore rules also enforce ownership. For records without a saved calibration
+pattern, the table indicates whether the available samples can be recalculated
+on opening; incomplete records cannot be opened. Recalculated results may differ
+from the original and are not written back to Firestore. The detail view uses a
+saved model comparison when available, or recalculates it when the samples,
+model, point count and original screen dimensions are available. Standalone
+records saved before screen dimensions were recorded may not be recalculable;
+the detail view indicates when the comparison is unavailable. Older
+standalone records without a trustworthy UID are not assigned automatically and
+require a separate migration.
+
+The post-calibration screen keeps its current data in the browser's
+`sessionStorage` so it can recover after a refresh, including before saving.
+The RUXAILAB authorization token is also kept there until the tab is closed;
+neither the token nor samples are placed in the URL. Scripts on the same origin
+can access this storage, and browser session restoration may retain it. Signing
+out clears it. If storage is unavailable or full, the screen warns that refresh
+recovery is unavailable.
+Deploy the RUXAILAB functions, Firestore rules and indexes, Eye Lab API, and
+both frontends together: older clients cannot submit to the protected endpoint.
 
 ---
 

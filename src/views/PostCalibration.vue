@@ -1,6 +1,17 @@
 <template>
     <div class="scroll-container">
+        <v-alert v-if="restoreError" type="error" prominent>
+            {{ restoreError }}
+            <v-btn v-if="!redirectingToRuxailab" text to="/dashboard">All Calibrations</v-btn>
+        </v-alert>
+        <template v-else>
         <canvas id="canvas" style="width: 100%; height: 100%;" @click="handleCanvasClick" />
+
+        <v-btn v-if="$route.query.redirectingToRuxailab !== 'true'" class="back-to-calibrations"
+            color="primary" to="/dashboard">
+            <v-icon left>mdi-arrow-left</v-icon>
+            All Calibrations
+        </v-btn>
 
         <div v-if="modelComparison" class="active-model-badge">
             <v-chip small color="indigo" dark class="mr-2 font-weight-medium">
@@ -35,10 +46,17 @@
         />
 
         <div class="button-overlay">
+            <v-alert v-if="saveError" type="error" dense>{{ saveError }}</v-alert>
+            <v-alert v-if="sessionWarning" type="warning" dense>{{ sessionWarning }}</v-alert>
+            <v-alert v-if="fromDashboard && !modelComparison" type="warning" dense>
+                Model comparison is unavailable: the saved data may be incomplete or recalculation did not return a comparison.
+            </v-alert>
             <v-btn @click="recalibrate" color="primary">Recalibrate all points</v-btn>
-            <v-btn v-if="redirectingToRuxailab" @click="sendCalibToRuxailab" color="success">Send this calib to
+            <v-btn v-if="redirectingToRuxailab" @click="sendCalibToRuxailab" color="success"
+                :loading="savingCalib" :disabled="savingCalib || sentToRuxailab">Send this calib to
                 Ruxailab</v-btn>
         </div>
+        </template>
     </div>
 </template>
 
@@ -47,6 +65,11 @@ import PointModal from '@/components/calibration/PointModal.vue'
 import DraggableFloatingButton from '@/components/general/DraggableFloatingButton.vue'
 import ConfigModal from '@/components/calibration/ConfigModal.vue'
 import ModelComparisonPanel from '@/components/calibration/ModelComparisonPanel.vue'
+import firebase from 'firebase/app'
+import 'firebase/auth'
+import {
+    createPostCalibrationSessionId, readPostCalibrationSession, savePostCalibrationSession,
+} from '@/services/postCalibrationSession'
 
 export default {
     components: {
@@ -69,24 +92,23 @@ export default {
             predictionY: [],
             redirectingToRuxailab: false,
             savingCalib: false,
+            sentToRuxailab: false,
+            saveError: '',
+            restoreError: '',
+            sessionWarning: '',
+            sessionId: null,
+            canvasReady: false,
             activeCanvasModel: null,
             compareModel: null,
             activeSplit: 'leave_one_point_out',
             useComparisonCanvas: false,
             comparePatternOverlay: [],
+            originalPattern: [],
         }
     },
 
     async mounted() {
-        await this.verifyFromRuxailab()
-        if (this.modelComparison && this.modelComparison.selected_model) {
-            this.activeCanvasModel = this.modelComparison.selected_model
-        } else {
-            this.activeCanvasModel = this.$store.state.calibration.models || 'Linear Regression'
-        }
-        this.applyCalibResult()
-        this.initCanvas()
-        this.drawCalibPoints()
+        await this.initializeSession()
     },
 
     computed: {
@@ -123,16 +145,122 @@ export default {
     },
 
     watch: {
+        '$route.query.session'(id) {
+            if (id !== this.sessionId) this.initializeSession()
+        },
         threshold() {
-            this.drawCalibPoints()
+            if (this.canvasReady) {
+                this.drawCalibPoints()
+                this.persistSession()
+            }
         },
         mockPattern() {
-            this.drawCalibPoints()
+            if (this.canvasReady) {
+                this.drawCalibPoints()
+                this.persistSession()
+            }
         }
     },
 
     methods: {
+      async initializeSession() {
+        this.canvasReady = false
+        await this.verifyFromRuxailab()
+        this.restoreError = ''
+        if (this.$route.query.session) {
+            try {
+                this.sessionId = this.$route.query.session
+                this.restoreSession()
+            } catch (error) {
+                console.error('Could not restore calibration:', error)
+                this.restoreError = this.redirectingToRuxailab
+                    ? 'Could not restore this calibration. Please reopen it from RUXAILAB.'
+                    : 'Could not restore this calibration. Return to All Calibrations or start a new one.'
+                return
+            }
+        } else if (this.pattern.length && !this.sessionId) {
+            try {
+                this.sessionId = createPostCalibrationSessionId()
+                if (this.persistSession()) {
+                    await this.$router.replace({
+                        query: { ...this.$route.query, session: this.sessionId },
+                    })
+                }
+            } catch (error) {
+                console.error('Could not prepare calibration refresh recovery:', error)
+                this.sessionWarning = 'This calibration could not be stored temporarily and may be lost on refresh.'
+            }
+        } else {
+            this.restoreError = this.redirectingToRuxailab
+                ? 'Could not restore this calibration. Please reopen it from RUXAILAB.'
+                : 'Could not restore this calibration. Return to All Calibrations or start a new one.'
+            return
+        }
+        await this.$nextTick()
+        this.originalPattern = this.pattern.map(point => ({ ...point }))
+        if (this.modelComparison && this.modelComparison.selected_model) {
+            this.activeCanvasModel = this.modelComparison.selected_model
+        } else {
+            this.activeCanvasModel = this.$store.state.calibration.models || 'Linear Regression'
+        }
+        this.applyCalibResult()
+        this.initCanvas()
+        this.canvasReady = true
+        this.drawCalibPoints()
+      },
+        persistSession() {
+            try {
+                const state = this.$store.state.calibration
+                const calibration = { ...state }
+                delete calibration.calibrations
+                delete calibration.integrationToken
+                const user = firebase.auth().currentUser
+                if (!this.redirectingToRuxailab && (!user || user.isAnonymous)) {
+                    throw new Error('Authenticated user is required')
+                }
+                savePostCalibrationSession(this.sessionId, {
+                    version: 1,
+                    integrated: this.redirectingToRuxailab,
+                    uid: this.redirectingToRuxailab ? null : user.uid,
+                    integrationToken: this.redirectingToRuxailab ? state.integrationToken : null,
+                    sentToRuxailab: this.sentToRuxailab,
+                    calibration,
+                    result: this.calibValidationResult,
+                })
+                this.sessionWarning = ''
+                return true
+            } catch (error) {
+                console.error('Could not save temporary calibration session:', error)
+                this.sessionWarning = 'This calibration could not be stored temporarily and may be lost on refresh.'
+                return false
+            }
+        },
+
+        restoreSession() {
+            const snapshot = readPostCalibrationSession(this.sessionId)
+            const user = firebase.auth().currentUser
+            if (!snapshot || snapshot.integrated !== this.redirectingToRuxailab ||
+                (!snapshot.integrated && (!user || user.isAnonymous || snapshot.uid !== user.uid))) {
+                throw new Error('No matching calibration session')
+            }
+            const calibration = snapshot.calibration
+            this.$store.commit('setCalibrationConfig', calibration)
+            this.$store.commit('setCalibName', calibration.calibName)
+            this.$store.commit('setStudyId', calibration.studyId)
+            this.$store.commit('setUserId', calibration.userId)
+            this.$store.commit('setRuntimeData', calibration.runtime)
+            this.$store.commit('setCalibValidationResult', snapshot.result ?? null)
+            this.sentToRuxailab = snapshot.sentToRuxailab === true
+        },
+
         getViewportScale() {
+            const source = this.$store.state.calibration.runtime.sourceScreen
+            if (source && this.pattern.some(p => p.rawX != null)) {
+                return {
+                    sx: window.innerWidth / source.width,
+                    sy: window.innerHeight / source.height,
+                }
+            }
             const ds = this.modelComparison?.dataset
             if (ds && ds.screen_width && ds.screen_height && this.pattern.some(p => p.rawX != null)) {
                 return {
@@ -153,7 +281,9 @@ export default {
                 const targetX = p.rawX != null ? p.rawX : p.x
                 const targetY = p.rawY != null ? p.rawY : p.y
 
-                Object.keys(sourceMap).forEach(xStr => {
+                if (this.$store.state.calibration.runtime.sourceScreen && p.rawX != null && p.rawY != null) {
+                    bestData = sourceMap[String(targetX).split('.')[0]]?.[String(targetY).split('.')[0]] || null
+                } else Object.keys(sourceMap).forEach(xStr => {
                     if (!/^-?\d+(\.\d+)?$/.test(xStr)) return
                     const innerObj = sourceMap[xStr]
                     if (!innerObj || typeof innerObj !== 'object' || Array.isArray(innerObj)) return
@@ -211,7 +341,8 @@ export default {
                 if (compMap) sourceMap = compMap
             }
 
-            const adapted = this.extractPointsFromMap(sourceMap)
+            const hasPointMap = Object.keys(sourceMap).some(key => /^-?\d+(\.\d+)?$/.test(key))
+            const adapted = hasPointMap ? this.extractPointsFromMap(sourceMap) : this.originalPattern.map(point => ({ ...point }))
             this.$store.commit('setCalibrationPattern', adapted)
 
             if (this.compareModel && this.modelComparison) {
@@ -258,9 +389,7 @@ export default {
         },
 
         async verifyFromRuxailab() {
-            const params = new URLSearchParams(window.location.search)
-            const redirectParam = params.get('redirectingToRuxailab')
-            this.redirectingToRuxailab = redirectParam === 'true'
+            this.redirectingToRuxailab = this.$route.query.redirectingToRuxailab === 'true'
         },
 
         callConfigModal() {
@@ -272,20 +401,29 @@ export default {
         },
 
         async sendCalibToRuxailab() {
-            const screenHeight = window.screen.height
-            const screenWidth = window.screen.width
+            this.savingCalib = true
+            this.saveError = ''
+            try {
+                const screenHeight = window.screen.height
+                const screenWidth = window.screen.width
 
-            await this.$store.dispatch('sendData', {
-                fromRuxailab: true,
-                circleIrisPoints: this.circleIrisPoints,
-                calibPredictionPoints: this.calibPredictionPoints,
-                screenHeight,
-                screenWidth,
-                k: this.$store.state.calibration.pointNumber,
-                threshold: this.threshold,
-                userId: this.$store.state.userId,
-                studyId: this.$store.state.studyId,
-            })
+                await this.$store.dispatch('sendData', {
+                    fromRuxailab: true,
+                    circleIrisPoints: this.circleIrisPoints,
+                    calibPredictionPoints: this.calibPredictionPoints,
+                    screenHeight,
+                    screenWidth,
+                    k: this.$store.state.calibration.pointNumber,
+                    threshold: this.threshold,
+                })
+                this.sentToRuxailab = true
+                this.persistSession()
+            } catch (error) {
+                console.error('Could not send calibration:', error)
+                this.saveError = 'Could not send calibration. Please try again or reopen calibration from RUXAILAB.'
+            } finally {
+                this.savingCalib = false
+            }
         },
 
         select(pointNumber) {
@@ -390,9 +528,13 @@ export default {
         },
         async saveCalib() {
             this.savingCalib = true
+            this.saveError = ''
             try {
                 await this.$store.dispatch('saveCalib')
                 this.$router.push('/dashboard')
+            } catch (error) {
+                console.error('Could not save calibration:', error)
+                this.saveError = 'Could not save calibration. Please try again.'
             } finally {
                 this.savingCalib = false
             }
@@ -498,6 +640,13 @@ export default {
     display: flex;
     gap: 12px;
     z-index: 20;
+}
+
+.back-to-calibrations {
+    position: fixed;
+    top: 16px;
+    right: 20px;
+    z-index: 25;
 }
 
 .active-model-badge {

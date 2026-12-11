@@ -1,0 +1,427 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const Module = require('node:module');
+const babel = require('@babel/core');
+
+function loadStore(documents, overrides = {}) {
+  const filename = path.resolve(__dirname, '../src/store/calibration.js');
+  const source = fs.readFileSync(filename, 'utf8');
+  const compiled = babel.transformSync(source, {
+    filename,
+    configFile: false,
+    babelrc: false,
+    plugins: ['@babel/plugin-transform-modules-commonjs'],
+  }).code;
+  const whereCalls = [];
+  const user = { uid: 'user-1', isAnonymous: false };
+  const firebase = {
+    auth: () => ({ currentUser: user }),
+    firestore: () => ({
+      collection: (name) => {
+        assert.equal(name, 'calibrations');
+        return {
+          add: overrides.add,
+          where: (...args) => {
+            whereCalls.push(args);
+            return { get: async () => ({ docs: documents }) };
+          },
+        };
+      },
+    }),
+  };
+  firebase.firestore.FieldValue = { serverTimestamp: () => overrides.serverTimestamp };
+  const storeModule = new Module(filename, module);
+  storeModule.filename = filename;
+  storeModule.paths = Module._nodeModulePaths(path.dirname(filename));
+  storeModule.require = (id) => {
+    if (id === 'firebase/app') return firebase;
+    if (id === 'firebase/firestore') return {};
+    if (id === '@/router') return overrides.router || {};
+    if (id === 'axios' && overrides.axios) return overrides.axios;
+    return require(id);
+  };
+  storeModule._compile(compiled, filename);
+  return {
+    store: storeModule.exports.default,
+    canRecalculateCalibration: storeModule.exports.canRecalculateCalibration,
+    whereCalls,
+  };
+}
+
+test('lists standalone and study calibrations without inventing metrics', async () => {
+  const documents = [
+    { id: 'standalone', data: () => ({
+      calibName: 'Personal', pointNumber: 2, models: 'Ridge',
+      pattern: [{ accuracy: '2', precision: '4' }, { accuracy: '4', precision: '6' }],
+    }) },
+    { id: 'study', data: () => ({
+      sessionId: 'session-1', k: 9, model: 'Linear Regression', fixedPoints: [],
+    }) },
+    { id: 'empty', data: () => ({ pattern: [] }) },
+    ...Array.from({ length: 22 }, (_, index) => ({
+      id: `study-${index}`,
+      data: () => ({ sessionId: `session-${index + 2}`, k: 5, model: 'Ridge' }),
+    })),
+  ];
+  const { store, whereCalls } = loadStore(documents);
+  let result;
+  await store.actions.getAllCalibs({
+    commit: (name, value) => {
+      assert.equal(name, 'setCalibrations');
+      result = value;
+    },
+  });
+
+  assert.deepEqual(whereCalls, [['userId', '==', 'user-1']]);
+  assert.equal(result.length, 25);
+  assert.equal(result[0].averageAccuracy, 3);
+  assert.equal(result[0].averagePrecision, 5);
+  assert.equal(result[1].calibName, 'session-1');
+  assert.equal(result[1].pointNumber, 9);
+  assert.equal(result[1].model, 'Linear Regression');
+  assert.equal(result[1].averageAccuracy, null);
+  assert.equal(result[1].averagePrecision, null);
+  assert.equal(result[2].averageAccuracy, null);
+});
+
+test('lists newest calibrations first without excluding records without a creation date', async () => {
+  const timestamp = (millis) => ({ toMillis: () => millis });
+  const documents = [
+    { id: 'missing', data: () => ({}) },
+    { id: 'older', data: () => ({ createdAt: timestamp(1000) }) },
+    { id: 'newest', data: () => ({ createdAt: timestamp(3000) }) },
+    { id: 'middle', data: () => ({ createdAt: timestamp(2000) }) },
+    { id: 'invalid', data: () => ({ createdAt: timestamp(NaN) }) },
+  ];
+  const { store } = loadStore(documents);
+  let result;
+  await store.actions.getAllCalibs({ commit: (name, value) => { result = value; } });
+  assert.deepEqual(result.map((calibration) => calibration.id), [
+    'newest', 'middle', 'older', 'missing', 'invalid',
+  ]);
+});
+
+  test('recalculates study samples with their original dimensions without resending to RUXAILAB', async () => {
+    const result = {
+      '100': { '50': { predicted_x: [102], predicted_y: [51], Accuracy: 2, PrecisionSD: 1 } },
+      '200': { '150': { predicted_x: [202], predicted_y: [151], Accuracy: 3, PrecisionSD: 2 } },
+      model_comparison: { selected_model: 'Ridge', models: [] },
+    };
+    let posted;
+    const router = { push: async (route) => { assert.equal(route, '/postCalibration'); } };
+    const axios = { post: async (url, data) => {
+      posted = { url, data };
+      return { data: result };
+    } };
+    const { store, canRecalculateCalibration } = loadStore([], { axios, router });
+    const iris = { left_iris_x: 0.1, left_iris_y: 0.2, right_iris_x: 0.3, right_iris_y: 0.4 };
+    const calibration = {
+      id: 'study', calibName: 'session', model: 'Ridge', k: 2,
+      pointNumber: 2, screenWidth: 1000, screenHeight: 500,
+      fixedPoints: [
+        { ...iris, point_x: 100, point_y: 50, screen_width: 1000 },
+        { ...iris, point_x: 100, point_y: 50 },
+        { ...iris, point_x: 200, point_y: 150 },
+      ],
+      calibPoints: [iris],
+    };
+    assert.equal(canRecalculateCalibration(calibration), true);
+    const state = store.state;
+    const committed = {};
+    const context = {
+      state,
+      commit: (name, value) => {
+        committed[name] = value;
+        if (store.mutations[name]) store.mutations[name](state, value);
+      },
+    };
+    context.dispatch = (name, payload) => store.actions[name](context, payload);
+    const previousWindow = global.window;
+    global.window = { innerWidth: 500, innerHeight: 250 };
+    try {
+      await store.actions.selectCalib(context, calibration);
+    } finally {
+      global.window = previousWindow;
+    }
+
+    assert.equal(posted.url, '/api/session/calib_validation');
+    assert.equal(posted.data.get('from_ruxailab'), 'false');
+    assert.equal(posted.data.get('model'), '"Ridge"');
+    assert.equal(posted.data.get('screen_width'), '1000');
+    assert.equal(posted.data.get('screen_height'), '500');
+    assert.equal(posted.data.get('user_id'), 'null');
+    assert.equal(posted.data.get('study_id'), 'null');
+    assert.equal(JSON.parse(posted.data.get('fixed_circle_iris_points'))[0].screen_width, undefined);
+    assert.equal(committed.setCalibValidationResult, result);
+    assert.deepEqual(state.runtime.sourceScreen, { width: 1000, height: 500 });
+    assert.deepEqual(state.runtime.usedPattern.map(({ x, y, rawX, rawY }) => ({ x, y, rawX, rawY })), [
+      { x: 50, y: 25, rawX: 100, rawY: 50 },
+      { x: 100, y: 75, rawX: 200, rawY: 150 },
+    ]);
+  });
+
+  test('rejects incomplete or failed recalculations without replacing the displayed data', async () => {
+    const { store, canRecalculateCalibration } = loadStore([], {
+      router: { push: () => { throw new Error('must not navigate'); } },
+    });
+    const calibration = { fixedPoints: [], calibPoints: [], k: 9 };
+    assert.equal(canRecalculateCalibration(calibration), false);
+    const commits = [];
+    await assert.rejects(
+      store.actions.selectCalib({ commit: (...args) => commits.push(args) }, calibration),
+      /incomplete/
+    );
+    assert.deepEqual(commits, []);
+
+    const iris = { left_iris_x: 0.1, left_iris_y: 0.2, right_iris_x: 0.3, right_iris_y: 0.4 };
+    const valid = {
+      fixedPoints: [{ ...iris, point_x: 10, point_y: 20 }],
+      calibPoints: [iris], screenWidth: 100, screenHeight: 100, k: 1, model: 'Ridge',
+    };
+    await assert.rejects(
+      store.actions.selectCalib({
+        commit: (...args) => commits.push(args),
+        dispatch: async () => { throw new Error('API unavailable'); },
+      }, valid),
+      /API unavailable/
+    );
+    assert.deepEqual(commits, []);
+  });
+
+test('opens an existing pattern without recalculating and clears stale results', async () => {
+  let destination;
+  const { store } = loadStore([], {
+    router: { push: async (route) => { destination = route; } },
+  });
+  const state = store.state;
+  let predictionResult = 'stale';
+  const pattern = [{ x: 10, y: 20, accuracy: 3, precision: 4 }];
+  await store.actions.selectCalib({
+    commit: (name, value) => {
+      if (name === 'setCalibValidationResult') predictionResult = value;
+      if (store.mutations[name]) store.mutations[name](state, value);
+    },
+    dispatch: () => { throw new Error('must not recalculate'); },
+  }, { calibName: 'saved', pointNumber: 1, models: 'Ridge', pattern });
+  assert.equal(destination, '/postCalibration');
+  assert.equal(predictionResult, null);
+  assert.equal(state.runtime.usedPattern, pattern);
+  assert.deepEqual(state.mockPattern, []);
+});
+
+test('saves and restores the Firestore comparison without leaking the integration token', async () => {
+  let saved;
+  const comparison = { selected_model: 'Ridge', models: [] };
+  const serverTimestamp = {};
+  const { store } = loadStore([], {
+    add: async (data) => { saved = data; },
+    router: { push: async () => {} },
+    serverTimestamp,
+  });
+  const state = { ...store.state, integrationToken: 'secret' };
+  await store.actions.saveCalib({
+    state, rootState: { predict: { calibValidationResult: { model_comparison: comparison } } },
+    dispatch: async () => {},
+  });
+  assert.equal(saved.modelComparison, comparison);
+  assert.equal(saved.createdAt, serverTimestamp);
+  assert.equal('integrationToken' in saved, false);
+
+  let result;
+  const pattern = [{ x: 10, y: 20, predictionX: [12], predictionY: [22] }];
+  await store.actions.selectCalib({
+    commit: (name, value) => { if (name === 'setCalibValidationResult') result = value; },
+    dispatch: () => { throw new Error('must use the saved comparison'); },
+  }, { pattern, modelComparison: comparison });
+  assert.deepEqual(result, { model_comparison: comparison });
+});
+
+test('recalculates missing comparisons from saved standalone samples and dimensions', async () => {
+  const { store } = loadStore([], { router: { push: async () => {} } });
+  const iris = { left_iris_x: 0.1, left_iris_y: 0.2, right_iris_x: 0.3, right_iris_y: 0.4 };
+  const comparison = { selected_model: 'Ridge', models: [] };
+  const pattern = [{ x: 10, y: 20, predictionX: [12], predictionY: [22] }];
+  const calibration = {
+    pattern, models: 'Ridge', pointNumber: 1,
+    runtime: {
+      circleIrisPoints: [{ ...iris, point_x: 10, point_y: 20 }],
+      calibPredictionPoints: [iris],
+      sourceScreen: { width: 100, height: 200 },
+    },
+  };
+  let payload;
+  const commits = {};
+  await store.actions.selectCalib({
+    commit: (name, value) => { commits[name] = value; },
+    dispatch: async (name, value) => {
+      assert.equal(name, 'sendData');
+      payload = value;
+      return { model_comparison: comparison };
+    },
+  }, calibration);
+  assert.equal(payload.model, 'Ridge');
+  assert.equal(payload.k, 1);
+  assert.equal(payload.screenWidth, 100);
+  assert.equal(payload.screenHeight, 200);
+  assert.equal(commits.setCalibrationPattern, pattern);
+  assert.deepEqual(commits.setCalibValidationResult, { model_comparison: comparison });
+  assert.deepEqual(commits.setRuntimeData.sourceScreen, calibration.runtime.sourceScreen);
+});
+
+test('preserves saved comparison when missing points must be recalculated', async () => {
+  const { store } = loadStore([], { router: { push: async () => {} } });
+  const iris = { left_iris_x: 0.1, left_iris_y: 0.2, right_iris_x: 0.3, right_iris_y: 0.4 };
+  const comparison = { selected_model: 'saved', models: [] };
+  const prediction = { predicted_x: [12], predicted_y: [22] };
+  let result;
+  const previousWindow = global.window;
+  global.window = { innerWidth: 100, innerHeight: 100 };
+  try {
+    await store.actions.selectCalib({
+      commit: (name, value) => { if (name === 'setCalibValidationResult') result = value; },
+      dispatch: async () => ({
+        '10': { '20': prediction },
+        model_comparison: { selected_model: 'recalculated', models: [] },
+      }),
+    }, {
+      modelComparison: comparison, fixedPoints: [{ ...iris, point_x: 10, point_y: 20 }],
+      calibPoints: [iris], screenWidth: 100, screenHeight: 100, k: 1, model: 'Ridge',
+    });
+  } finally {
+    global.window = previousWindow;
+  }
+  assert.equal(result.model_comparison, comparison);
+  assert.equal(result['10']['20'], prediction);
+});
+
+test('keeps saved canvas points when only a model comparison is restored', () => {
+  const filename = path.resolve(__dirname, '../src/views/PostCalibration.vue');
+  const component = require('vue-template-compiler').parseComponent(fs.readFileSync(filename, 'utf8'));
+  const compiled = babel.transformSync(component.script.content, {
+    filename, configFile: false, babelrc: false,
+    plugins: ['@babel/plugin-transform-modules-commonjs'],
+  }).code;
+  const viewModule = new Module(filename, module);
+  viewModule.filename = filename;
+  viewModule.paths = Module._nodeModulePaths(path.dirname(filename));
+  viewModule.require = (id) => id.startsWith('@/components/') || id === '@/services/postCalibrationSession' ? {} : require(id);
+  viewModule._compile(compiled, filename);
+  const methods = viewModule.exports.default.methods;
+  const originalPattern = [{ x: 10, y: 20, predictionX: [12], predictionY: [22] }];
+  const pointsMap = { '10': { '20': { predicted_x: [14], predicted_y: [24], Accuracy: 4, PrecisionSD: 2 } } };
+  const comparison = { selected_model: 'Ridge', models: [
+    { model_name: 'Ridge', leave_one_point_out: { points_map: pointsMap } },
+  ] };
+  let displayed;
+  const view = {
+    originalPattern, pattern: originalPattern, modelComparison: comparison,
+    calibValidationResult: { model_comparison: comparison },
+    useComparisonCanvas: false, compareModel: null, activeCanvasModel: 'Ridge',
+    activeSplit: 'leave_one_point_out',
+    getViewportScale: () => ({ sx: 1, sy: 1 }),
+    $store: {
+      state: { calibration: { runtime: { sourceScreen: null } } },
+      commit: (name, value) => { displayed = value; view.pattern = value; },
+    },
+  };
+  view.getModelPointsMap = methods.getModelPointsMap.bind(view);
+  view.extractPointsFromMap = methods.extractPointsFromMap.bind(view);
+  methods.applyCalibResult.call(view);
+  assert.deepEqual(displayed, originalPattern);
+  view.useComparisonCanvas = true;
+  methods.applyCalibResult.call(view);
+  assert.deepEqual(displayed[0].predictionX, [14]);
+  view.useComparisonCanvas = false;
+  methods.applyCalibResult.call(view);
+  assert.deepEqual(displayed, originalPattern);
+  assert.match(component.template.content, /fromDashboard && !modelComparison/);
+});
+
+test('offers a direct return to calibrations only outside the RUXAILAB flow', () => {
+  const Vue = require('vue');
+  const filename = path.resolve(__dirname, '../src/views/PostCalibration.vue');
+  const { template } = require('vue-template-compiler').parseComponent(fs.readFileSync(filename, 'utf8'));
+  const compiled = require('vue-template-compiler').compileToFunctions(template.content);
+  const findButton = (node) => {
+    if (!node) return null;
+    if (node.data?.staticClass === 'back-to-calibrations') return node;
+    for (const child of node.children || []) {
+      const found = findButton(child);
+      if (found) return found;
+    }
+    return null;
+  };
+  const render = (redirecting) => {
+    const vm = new Vue({
+      data: () => ({
+        modelComparison: null, saveError: '', restoreError: '', sessionWarning: '', fromDashboard: false,
+        redirectingToRuxailab: redirecting, x: 0, y: 0, precision: 0,
+        accuracy: 0, dialog: false, pointNumber: 0, predictionX: [],
+        predictionY: [], configDialog: false, savingCalib: false,
+        sentToRuxailab: false, activeCanvasModel: null, compareModel: null,
+      }),
+      methods: Object.fromEntries([
+        'handleCanvasClick', 'dialogCancel', 'select', 'configDialogCancel',
+        'recalibrate', 'saveCalib', 'callConfigModal', 'sendCalibToRuxailab',
+      ].map((name) => [name, () => {}])),
+      beforeCreate() { this.$route = { query: { redirectingToRuxailab: String(redirecting) } }; },
+      render: compiled.render,
+      staticRenderFns: compiled.staticRenderFns,
+    });
+    return findButton(vm._render());
+  };
+  assert.equal(render(false).data.attrs.to, '/dashboard');
+  assert.equal(render(true), null);
+});
+
+test('marks saved, recalculable and incomplete records in the table', () => {
+  const { canRecalculateCalibration } = loadStore([]);
+  const filename = path.resolve(__dirname, '../src/components/general/CalibTable.vue');
+  const component = require('vue-template-compiler').parseComponent(fs.readFileSync(filename, 'utf8'));
+  const compiled = babel.transformSync(component.script.content, {
+    filename,
+    configFile: false,
+    babelrc: false,
+    plugins: ['@babel/plugin-transform-modules-commonjs'],
+  }).code;
+  const tableModule = new Module(filename, module);
+  tableModule.filename = filename;
+  tableModule.paths = Module._nodeModulePaths(path.dirname(filename));
+  tableModule.require = (id) => {
+    if (id === 'firebase/app' || id === 'firebase/auth') return {};
+    if (id === '@/store/calibration') return { canRecalculateCalibration };
+    return require(id);
+  };
+  tableModule._compile(compiled, filename);
+  const { canView, detailStatus, formatCreatedAt, calibrationOrigin } = tableModule.exports.default.methods;
+  const iris = { left_iris_x: 0.1, left_iris_y: 0.2, right_iris_x: 0.3, right_iris_y: 0.4 };
+  const recalculable = {
+    fixedPoints: [{ ...iris, point_x: 10, point_y: 20 }],
+    calibPoints: [iris], screenWidth: 100, screenHeight: 100, k: 1, model: 'Ridge',
+  };
+  assert.equal(detailStatus({ pattern: [{}] }), 'Saved');
+  assert.equal(detailStatus(recalculable), 'Recalculated on view');
+  assert.equal(canView(recalculable), true);
+  assert.equal(detailStatus({}), 'Insufficient data');
+  assert.equal(canView({}), false);
+  assert.ok(tableModule.exports.default.data().headers.some((header) => header.value === 'createdAt'));
+  assert.match(component.template.content, /formatCreatedAt\(item\.createdAt\)/);
+  const date = new Date('2024-01-02T03:04:05Z');
+  assert.equal(formatCreatedAt({ toDate: () => date }), date.toLocaleString());
+  assert.equal(formatCreatedAt(undefined), '-');
+  assert.equal(formatCreatedAt({ toDate: () => new Date('invalid') }), '-');
+  assert.equal(calibrationOrigin({ source: 'standalone' }), 'Eye Lab');
+  assert.equal(calibrationOrigin({ sessionId: 'session', studyId: 'study' }), 'RUXAILAB');
+  assert.equal(calibrationOrigin({ source: 'ruxailab' }), 'RUXAILAB');
+  assert.equal(calibrationOrigin({ source: 'other', sessionId: 'session', studyId: 'study' }), 'Unknown');
+  assert.equal(calibrationOrigin({}), 'Unknown');
+  const integrated = { sessionId: 'session', studyId: 'study' };
+  assert.deepEqual(tableModule.exports.default.computed.filteredCalibrations.call({
+    search: 'ruxailab', calibrations: [{ source: 'standalone' }, integrated], calibrationOrigin,
+  }), [integrated]);
+  assert.ok(tableModule.exports.default.data().headers.some((header) => header.value === 'origin'));
+  assert.match(component.template.content, /<v-chip v-if="header\.value === 'origin'"/);
+});
+

@@ -771,6 +771,7 @@ export default {
         usedPattern: this.usedPattern,
         circleIrisPoints: this.circleIrisPoints,
         calibPredictionPoints: this.calibPredictionPoints,
+        sourceScreen: { width: screenWidth, height: screenHeight },
         fromRuxailab: this.fromRuxailab,
       })
 

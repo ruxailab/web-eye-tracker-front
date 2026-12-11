@@ -5,6 +5,7 @@ import store from './store'
 import vuetify from './plugins/vuetify';
 import './services/axios'
 import firebase from 'firebase/app'
+import 'firebase/auth'
 import 'firebase/firestore'
 import { envConfig } from './config/environment'
 
@@ -17,6 +18,7 @@ firebase.initializeApp(firebaseConfig);
 
 // Connect to Firestore emulator if in development
 if (process.env.VUE_APP_USE_EMULATORS === 'true') {
+  firebase.auth().useEmulator('http://localhost:9099');
   const db = firebase.firestore();
   db.useEmulator('localhost', 8082);
 }

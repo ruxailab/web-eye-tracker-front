@@ -17,4 +17,5 @@ export const envConfig = {
   },
   apiBaseUrl: read("VUE_APP_API_BASE_URL"),
   ruxailabUrl: read("VUE_APP_RUXAILAB_URL"),
+  ruxailabAppUrl: read("VUE_APP_RUXAILAB_APP_URL"),
 };

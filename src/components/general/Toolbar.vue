@@ -7,32 +7,40 @@
     <v-btn text dark to="/" v-if="$route.name != 'Dashboard'">
       Home
     </v-btn>
-    <!-- <v-btn
-      text
-      dark
-      to="/login"
-      v-if="$route.name != 'Login' && $store.state.auth.user == null"
-    >
-      Login
-      <v-icon right>mdi-login</v-icon>
-    </v-btn>
-    <v-btn text dark v-if="$store.state.auth.user != null" @click="logout()">
-      Logout
-      <v-icon right>mdi-logout</v-icon>
-    </v-btn> -->
+    <v-btn v-if="user && !user.isAnonymous" text dark @click="logout">Logout</v-btn>
+    <v-alert v-if="error" type="error" dense>{{ error }}</v-alert>
   </v-app-bar>
 </template>
 
 <script>
-// import auth from '@/models/auth'
+import firebase from 'firebase/app'
+import 'firebase/auth'
+import { clearPostCalibrationSession } from '@/services/postCalibrationSession'
 
 export default {
+  data() {
+    return { user: null, unsubscribe: null, error: '' }
+  },
+  mounted() {
+    this.unsubscribe = firebase.auth().onAuthStateChanged((user) => {
+      this.user = user
+    })
+  },
+  beforeDestroy() {
+    this.unsubscribe()
+  },
   methods: {
-    // async logout() {
-    //   await auth.logout()
-    //   this.$store.commit('setUser', null)
-    //   this.$router.push('/')
-    // }
+    async logout() {
+      try {
+        clearPostCalibrationSession()
+        await firebase.auth().signOut()
+        this.$store.commit('resetAll')
+        await this.$router.push('/login')
+      } catch (error) {
+        console.error('Could not sign out:', error)
+        this.error = 'Could not clear the local session or sign out. Please try again.'
+      }
+    }
   }
 }
 </script>

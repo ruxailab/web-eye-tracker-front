@@ -2,6 +2,30 @@ import axios from 'axios';
 import firebase from 'firebase/app';
 import 'firebase/firestore';
 import router from '@/router';
+
+const irisFields = ["left_iris_x", "left_iris_y", "right_iris_x", "right_iris_y"];
+const fixedFields = [...irisFields, "point_x", "point_y"];
+
+export function canRecalculateCalibration(calibration) {
+  const fixedPoints = calibration.fixedPoints ?? calibration.runtime?.circleIrisPoints;
+  const calibPoints = calibration.calibPoints ?? calibration.runtime?.calibPredictionPoints;
+  const k = calibration.k ?? calibration.pointNumber;
+  const screenWidth = calibration.screenWidth ?? calibration.runtime?.sourceScreen?.width;
+  const screenHeight = calibration.screenHeight ?? calibration.runtime?.sourceScreen?.height;
+  const model = calibration.model ?? calibration.models;
+  const validPoints = (points, fields) =>
+    Array.isArray(points) && points.length > 0 &&
+    points.every((point) => point && fields.every(
+      (field) => typeof point[field] === "number" && Number.isFinite(point[field])
+    ));
+  return validPoints(fixedPoints, fixedFields) &&
+    validPoints(calibPoints, irisFields) &&
+    Number.isInteger(k) && k > 0 &&
+    Number.isFinite(screenWidth) && screenWidth > 0 &&
+    Number.isFinite(screenHeight) && screenHeight > 0 &&
+    typeof model === "string" && model.trim().length > 0;
+}
+
 export default {
   state: {
     calibName: "",
@@ -28,9 +52,11 @@ export default {
       calibPredictionPoints: [],
       usedPattern: [],
       finished: false,
+      sourceScreen: null,
     },
     studyId: null,
     userId: null,
+    integrationToken: null,
   },
   mutations: {
     setCalibrationConfig(state, config) {
@@ -65,6 +91,9 @@ export default {
     },
     setUserId(state, newUserId) {
       state.userId = newUserId;
+    },
+    setIntegrationToken(state, token) {
+      state.integrationToken = token;
     },
     setSamplePerPoint(state, newSamplePerPoint) {
       state.samplePerPoint = newSamplePerPoint;
@@ -131,6 +160,7 @@ export default {
       state.runtime.circleIrisPoints = payload.circleIrisPoints;
       state.runtime.calibPredictionPoints = payload.calibPredictionPoints;
       state.runtime.usedPattern = payload.usedPattern;
+      state.runtime.sourceScreen = payload.sourceScreen ?? null;
     },
 
     setCalibrationFinished(state, value) {
@@ -142,6 +172,7 @@ export default {
       state.runtime.calibPredictionPoints = [];
       state.runtime.usedPattern = [];
       state.runtime.finished = false;
+      state.runtime.sourceScreen = null;
     },
     setCalibrationPattern(state, adapted) {
       state.runtime.usedPattern = adapted;
@@ -166,6 +197,9 @@ export default {
       state.threshold = 200;
       state.calibrations = [];
       state.fromDashboard = false;
+      state.studyId = null;
+      state.userId = null;
+      state.integrationToken = null;
     },
   },
   actions: {
@@ -194,8 +228,19 @@ export default {
     async saveCalib(context) {
       const state = context.state;
       const db = firebase.firestore();
-      const calibrationData = { ...state };
+      const user = firebase.auth().currentUser;
+      if (!user || user.isAnonymous) {
+        throw new Error("Sign in to save a calibration");
+      }
+      const calibrationData = {
+        ...state,
+        userId: user.uid,
+        studyId: null,
+        source: "standalone",
+        createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+      };
       delete calibrationData.calibrations;
+      delete calibrationData.integrationToken;
       const modelComparison =
         context.rootState?.predict?.calibValidationResult?.model_comparison ||
         null;
@@ -206,9 +251,10 @@ export default {
         const calibrationsCollection = db.collection("calibrations");
         await calibrationsCollection.add(calibrationData);
         console.log("Data successfully saved to calibrations collection!");
-        context.dispatch("getAllCalibs");
+        await context.dispatch("getAllCalibs");
       } catch (error) {
         console.error("Error saving data to calibrations collection:", error);
+        throw error;
       }
     },
     async finishCalibration({ state, dispatch }) {
@@ -256,71 +302,148 @@ export default {
 
       return true;
     },
-    async selectCalib({ commit }, calibData) {
-      const pattern = calibData.pattern || [];
+    async selectCalib({ commit, dispatch }, calibData) {
+      let pattern = Array.isArray(calibData.pattern) ? calibData.pattern : [];
+      const hasPattern = pattern.length > 0;
+      const savedComparison = calibData.modelComparison ?? null;
+      let result = null;
+      let sourceScreen = null;
+      const canRecalculate = canRecalculateCalibration(calibData);
+      if (!hasPattern && !canRecalculate) {
+        throw new Error("Calibration data is incomplete and cannot be recalculated");
+      }
+      if (!hasPattern || (!savedComparison && canRecalculate)) {
+        const pickFields = (point, fields) => Object.fromEntries(
+          fields.map((field) => [field, point[field]])
+        );
+        const fixedPoints = (calibData.fixedPoints ?? calibData.runtime.circleIrisPoints)
+          .map((point) => pickFields(point, fixedFields));
+        const calibPoints = (calibData.calibPoints ?? calibData.runtime.calibPredictionPoints)
+          .map((point) => pickFields(point, irisFields));
+        const screenWidth = calibData.screenWidth ?? calibData.runtime.sourceScreen.width;
+        const screenHeight = calibData.screenHeight ?? calibData.runtime.sourceScreen.height;
+        const recalculated = await dispatch("sendData", {
+          fromRuxailab: false,
+          fileName: `calibration_${Date.now()}_${Math.random().toString(36).slice(2)}`,
+          userId: null,
+          studyId: null,
+          model: calibData.model ?? calibData.models,
+          circleIrisPoints: fixedPoints,
+          calibPredictionPoints: calibPoints,
+          screenWidth,
+          screenHeight,
+          k: calibData.k ?? calibData.pointNumber,
+        });
+        if (!recalculated || typeof recalculated !== "object" || Array.isArray(recalculated)) {
+          throw new Error("Invalid response while recalculating calibration");
+        }
+        result = hasPattern
+          ? (recalculated.model_comparison ? { model_comparison: recalculated.model_comparison } : null)
+          : recalculated;
+        if (!hasPattern) {
+          const points = new Map();
+          fixedPoints.forEach(({ point_x, point_y }) => {
+            const key = JSON.stringify([point_x, point_y]);
+            if (!points.has(key)) points.set(key, { rawX: point_x, rawY: point_y });
+          });
+          sourceScreen = { width: screenWidth, height: screenHeight };
+          pattern = Array.from(points.values(), (point) => ({
+            ...point,
+            x: point.rawX * window.innerWidth / sourceScreen.width,
+            y: point.rawY * window.innerHeight / sourceScreen.height,
+            predictionX: [],
+            predictionY: [],
+            precision: null,
+            accuracy: null,
+          }));
+          const matchedPoints = pattern.map(({ rawX, rawY }) =>
+            result[String(rawX).split(".")[0]]?.[String(rawY).split(".")[0]]
+          ).filter((point) => point != null);
+          const valid = matchedPoints.length > 0 && matchedPoints.every((point) =>
+            Array.isArray(point.predicted_x) && Array.isArray(point.predicted_y) &&
+              point.predicted_x.length > 0 && point.predicted_x.length === point.predicted_y.length &&
+              point.predicted_x.every(Number.isFinite) && point.predicted_y.every(Number.isFinite)
+          );
+          if (!valid) throw new Error("Recalculation returned invalid or missing points");
+        }
+      }
+      if (savedComparison) result = { ...result, model_comparison: savedComparison };
 
-      commit("setThreshold", calibData.threshold);
+      commit("setThreshold", calibData.threshold ?? 200);
       commit("setCalibName", calibData.calibName);
-      commit("setSamplePerPoint", calibData.samplePerPoint);
-      commit("setRadius", calibData.radius);
-      commit("setOffset", calibData.offset);
-      commit("setPointNumber", calibData.pointNumber);
+      commit("setSamplePerPoint", calibData.samplePerPoint ?? 90);
+      commit("setRadius", calibData.radius ?? 20);
+      commit("setOffset", calibData.offset ?? 100);
+      commit("setPointNumber", calibData.pointNumber ?? calibData.k);
       commit("setPattern", pattern);
-      commit("setMockPattern", calibData.mockPattern);
-      commit("setBackgroundColor", calibData.backgroundColor);
-      commit("setPointColor", calibData.pointColor);
-      commit("setCustomColors", calibData.customColors);
-      commit("setModels", calibData.models);
-      commit("setBlinkFilter", calibData.blinkFilter);
-      commit("setLeftTreshold", calibData.leftTreshold);
-      commit("setRightTreshold", calibData.rightTreshold);
-      commit("setIndex", calibData.index);
-      commit("setMsPerCapture", calibData.msPerCapture);
+      commit("setMockPattern", calibData.mockPattern ?? []);
+      commit("setBackgroundColor", calibData.backgroundColor ?? "#FFFFFFFF");
+      commit("setPointColor", calibData.pointColor ?? "#000000FF");
+      commit("setCustomColors", calibData.customColors ?? false);
+      commit("setModels", calibData.models ?? calibData.model);
+      commit("setBlinkFilter", calibData.blinkFilter ?? true);
+      commit("setLeftTreshold", calibData.leftEyeTreshold ?? 5);
+      commit("setRightTreshold", calibData.rightEyeTreshold ?? 5);
+      commit("setIndex", calibData.index ?? 0);
+      commit("setMsPerCapture", calibData.msPerCapture ?? 100);
       commit("setCalibrationPattern", pattern);
       commit("setRuntimeData", {
         usedPattern: pattern,
-        circleIrisPoints: calibData.circleIrisPoints || [],
-        calibPredictionPoints: calibData.calibPredictionPoints || [],
+        circleIrisPoints: calibData.runtime?.circleIrisPoints ?? calibData.fixedPoints ?? [],
+        calibPredictionPoints: calibData.runtime?.calibPredictionPoints ?? calibData.calibPoints ?? [],
+        sourceScreen: sourceScreen ?? calibData.runtime?.sourceScreen ?? null,
       });
-      commit(
-        "setCalibValidationResult",
-        calibData.modelComparison
-          ? { model_comparison: calibData.modelComparison }
-          : null
-      );
-
-      router.push("/postCalibration");
+      commit("setCalibValidationResult", result);
+      commit("setFromDashboard", true);
+      await router.push("/postCalibration");
     },
     async getAllCalibs({ commit }) {
       try {
         const db = firebase.firestore();
+        const user = firebase.auth().currentUser;
+        if (!user || user.isAnonymous) throw new Error("Sign in to view calibrations");
+        console.log("Current user:", user.uid);
         const calibrationsCollection = await db
           .collection("calibrations")
+          .where("userId", "==", user.uid)
           .get();
 
-        const calibrations = [];
-        calibrationsCollection.docs.forEach((doc) => {
-          var averageAccuracy = 0;
-          var averagePrecision = 0;
-          var data = doc.data();
+        console.log("Calibrations collection retrieved:", calibrationsCollection.docs.length);
 
-          if (data.pattern) {
-            data.pattern.forEach((element) => {
-              averageAccuracy += Number(element.accuracy);
-              averagePrecision += Number(element.precision);
-            });
+        const calibrations = calibrationsCollection.docs.map((doc) => {
+          const data = doc.data();
+          const pattern = Array.isArray(data.pattern) ? data.pattern : [];
+          const average = (field) => {
+            const values = pattern
+              .map((point) => point?.[field])
+              .filter((value) => value != null && value !== "" && Number.isFinite(Number(value)))
+              .map(Number);
+            return values.length
+              ? values.reduce((total, value) => total + value, 0) / values.length
+              : null;
+          };
 
-            data.averageAccuracy = averageAccuracy / data.pattern.length;
-            data.averagePrecision = averagePrecision / data.pattern.length;
-            calibrations.push({
-              id: doc.id,
-              model: doc.data().models,
-              ...data,
-            });
-          }
+          return {
+            ...data,
+            id: doc.id,
+            calibName: data.calibName || data.sessionId || "",
+            pointNumber: data.pointNumber ?? data.k,
+            model: data.models ?? data.model,
+            averageAccuracy: average("accuracy"),
+            averagePrecision: average("precision"),
+          };
+        }).sort((a, b) => {
+          const createdAtMillis = (calibration) => {
+            const timestamp = calibration.createdAt;
+            const millis = typeof timestamp?.toMillis === "function" ? timestamp.toMillis() : null;
+            return Number.isFinite(millis) ? millis : -Infinity;
+          };
+          const aTime = createdAtMillis(a);
+          const bTime = createdAtMillis(b);
+          return aTime === bTime ? 0 : aTime > bTime ? -1 : 1;
         });
-
         commit("setCalibrations", calibrations);
+
       } catch (error) {
         console.error("Error getting calibrations:", error);
         throw error;
@@ -331,20 +454,23 @@ export default {
         const db = firebase.firestore();
         const calibrationsCollection = db.collection("calibrations");
         await calibrationsCollection.doc(calib.id).delete();
-        dispatch("getAllCalibs");
+        await dispatch("getAllCalibs");
       } catch (error) {
         console.error("Error deleting calibration:", error);
-        return { success: false, message: "Failed to delete calibration" };
+        throw error;
       }
     },
     async sendData(context, data) {
+      if (data.fromRuxailab && !context.state.integrationToken) {
+        throw new Error("Calibration authorization is missing");
+      }
       let formData = new FormData();
 
       formData.append("from_ruxailab", JSON.stringify(!!data.fromRuxailab));
 
-      formData.append("file_name", JSON.stringify(context.state.calibName));
-      formData.append("study_id", JSON.stringify(context.state.studyId));
-      formData.append("user_id", JSON.stringify(context.state.userId));
+      formData.append("file_name", JSON.stringify(data.fileName ?? context.state.calibName));
+      formData.append("study_id", JSON.stringify(data.studyId !== undefined ? data.studyId : context.state.studyId));
+      formData.append("user_id", JSON.stringify(data.userId !== undefined ? data.userId : context.state.userId));
       formData.append(
         "fixed_circle_iris_points",
         JSON.stringify(data.circleIrisPoints)
@@ -356,10 +482,13 @@ export default {
       formData.append("screen_height", JSON.stringify(data.screenHeight));
       formData.append("screen_width", JSON.stringify(data.screenWidth));
       formData.append("k", JSON.stringify(data.k));
-      formData.append("model", JSON.stringify(context.state.models));
+      formData.append("model", JSON.stringify(data.model ?? context.state.models));
       const res = await axios.post(`/api/session/calib_validation`, formData, {
         headers: {
           "Content-Type": "multipart/form-data",
+          ...(data.fromRuxailab
+            ? { Authorization: `Bearer ${context.state.integrationToken}` }
+            : {}),
         },
       });
       return res.data;
