@@ -225,7 +225,7 @@ export default {
         screenWidth,
         k: state.pointNumber,
         threshold: state.threshold,
-        studyId: state.studyId, 
+        studyId: state.studyId,
         userId: state.userId,
       });
 
@@ -300,24 +300,25 @@ export default {
 
         const calibrations = [];
         calibrationsCollection.docs.forEach((doc) => {
-          var averageAccuracy = 0;
-          var averagePrecision = 0;
-          var data = doc.data();
+          const data = doc.data();
+          const pattern = Array.isArray(data.pattern) ? data.pattern : [];
 
-          if (data.pattern) {
-            data.pattern.forEach((element) => {
-              averageAccuracy += Number(element.accuracy);
-              averagePrecision += Number(element.precision);
-            });
+          const averageFor = (field) => {
+            if (pattern.length === 0) return 0;
+            const total = pattern.reduce((sum, element) => {
+              const value = Number(element && element[field]);
+              return sum + (Number.isFinite(value) ? value : 0);
+            }, 0);
+            return total / pattern.length;
+          };
 
-            data.averageAccuracy = averageAccuracy / data.pattern.length;
-            data.averagePrecision = averagePrecision / data.pattern.length;
-            calibrations.push({
-              id: doc.id,
-              model: doc.data().models,
-              ...data,
-            });
-          }
+          calibrations.push({
+            id: doc.id,
+            model: data.models,
+            ...data,
+            averageAccuracy: averageFor("accuracy"),
+            averagePrecision: averageFor("precision"),
+          });
         });
 
         commit("setCalibrations", calibrations);
