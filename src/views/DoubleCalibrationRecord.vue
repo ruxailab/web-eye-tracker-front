@@ -633,7 +633,33 @@ export default {
           // set timer so that when eyes open it doesnt select the unstable values
           await new Promise(resolve => setTimeout(resolve, 500));
         } else {
-          const newPrediction = { leftIris, rightIris };
+          const lIn = keypoints[362];
+          const lOut = keypoints[263];
+          const rOut = keypoints[33];
+          const rIn = keypoints[133];
+          const nose = keypoints[1];
+          let normFeatures = null;
+          if (lIn && lOut && rOut && rIn && nose) {
+            const lWidth = Math.hypot(lOut.x - lIn.x, lOut.y - lIn.y) || 1;
+            const rWidth = Math.hypot(rIn.x - rOut.x, rIn.y - rOut.y) || 1;
+            const lCx = (lIn.x + lOut.x) / 2;
+            const lCy = (lIn.y + lOut.y) / 2;
+            const rCx = (rOut.x + rIn.x) / 2;
+            const rCy = (rOut.y + rIn.y) / 2;
+            const eyeMidX = (rOut.x + lOut.x) / 2;
+            const eyeMidY = (rOut.y + lOut.y) / 2;
+            const interOcular = Math.hypot(lOut.x - rOut.x, lOut.y - rOut.y) || 1;
+            normFeatures = {
+              norm_lx: (leftIris[0] - lCx) / lWidth,
+              norm_ly: (leftIris[1] - lCy) / lWidth,
+              norm_rx: (rightIris[0] - rCx) / rWidth,
+              norm_ry: (rightIris[1] - rCy) / rWidth,
+              head_yaw: (nose.x - eyeMidX) / interOcular,
+              head_pitch: (nose.y - eyeMidY) / interOcular,
+              head_roll: Math.atan2(lOut.y - rOut.y, lOut.x - rOut.x),
+            };
+          }
+          const newPrediction = { leftIris, rightIris, normFeatures };
           point.data.push(newPrediction);
           const radius = (this.radius / this.predByPointCount) * a
           this.drawPoint(point.x, point.y, radius)
@@ -791,6 +817,9 @@ export default {
             right_iris_y: element.rightIris[1],
             point_x: point.x,
             point_y: point.y,
+          }
+          if (element.normFeatures) {
+            Object.assign(data, element.normFeatures);
           }
           whereToSave.push(data)
         });
