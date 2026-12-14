@@ -4,35 +4,91 @@
       <v-app-bar-title>Eye Lab</v-app-bar-title>
     </div>
     <v-spacer />
-    <v-btn text dark to="/" v-if="$route.name != 'Dashboard'">
+    <v-btn text dark to="/" v-if="$route.name != 'Dashboard'" class="toolbar-action">
       Home
     </v-btn>
-    <!-- <v-btn
-      text
-      dark
-      to="/login"
-      v-if="$route.name != 'Login' && $store.state.auth.user == null"
-    >
-      Login
-      <v-icon right>mdi-login</v-icon>
-    </v-btn>
-    <v-btn text dark v-if="$store.state.auth.user != null" @click="logout()">
-      Logout
-      <v-icon right>mdi-logout</v-icon>
-    </v-btn> -->
+    <span v-if="user && !user.isAnonymous && user.email" class="user-identity"
+      :title="`Signed in as ${user.email}`" :aria-label="`Signed in as ${user.email}`">
+      <span class="user-label" aria-hidden="true">Signed in as:</span>
+      <v-icon class="user-icon" small aria-hidden="true">mdi-account-circle-outline</v-icon>
+      <span class="user-email" aria-hidden="true">{{ user.email }}</span>
+    </span>
+    <v-btn v-if="user && !user.isAnonymous" text dark class="toolbar-action" @click="logout">Logout</v-btn>
+    <v-alert v-if="error" type="error" dense>{{ error }}</v-alert>
   </v-app-bar>
 </template>
 
 <script>
-// import auth from '@/models/auth'
+import firebase from 'firebase/app'
+import 'firebase/auth'
+import { clearPostCalibrationSession } from '@/services/postCalibrationSession'
 
 export default {
+  data() {
+    return { user: null, unsubscribe: null, error: '' }
+  },
+  mounted() {
+    this.unsubscribe = firebase.auth().onAuthStateChanged((user) => {
+      this.user = user
+    })
+  },
+  beforeDestroy() {
+    this.unsubscribe()
+  },
   methods: {
-    // async logout() {
-    //   await auth.logout()
-    //   this.$store.commit('setUser', null)
-    //   this.$router.push('/')
-    // }
+    async logout() {
+      try {
+        clearPostCalibrationSession()
+        await firebase.auth().signOut()
+        this.$store.commit('resetAll')
+        await this.$router.push('/login')
+      } catch (error) {
+        console.error('Could not sign out:', error)
+        this.error = 'Could not clear the local session or sign out. Please try again.'
+      }
+    }
   }
 }
 </script>
+
+<style scoped>
+.user-identity {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 6px;
+}
+
+.user-label {
+  flex-shrink: 0;
+  font-size: 0.875rem;
+  opacity: 0.8;
+}
+
+.user-icon {
+  display: none;
+}
+
+.user-email {
+  min-width: 0;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 420px) {
+  .user-label {
+    display: none;
+  }
+
+  .user-icon {
+    display: inline-flex;
+  }
+
+  .toolbar-action.v-btn {
+    min-width: 0;
+    padding: 0 8px;
+  }
+}
+</style>
