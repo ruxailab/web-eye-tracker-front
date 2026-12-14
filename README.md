@@ -92,9 +92,11 @@ VUE_APP_RUXAILAB_APP_URL_PROD='https://app.example.com'
 `VUE_APP_RUXAILAB_APP_URL_*` is the RUXAILAB frontend origin trusted for
 the calibration authorization handshake. Both applications must use the
 same Firebase project for each environment. Enable Firebase Authentication
-with email/password for standalone accounts and anonymous sign-in for
-RUXAILAB participants. Configure the Eye Lab domain as an authorized Firebase
-Auth domain.
+with email/password and Google for standalone accounts and anonymous sign-in
+for RUXAILAB participants. Configure the Eye Lab domain as an authorized
+Firebase Auth domain. Google sign-in uses a popup, which must be allowed by the
+browser. New email/password accounts follow the same password policy as
+RUXAILAB; existing passwords are not restricted at sign-in.
 
 2. Deploy to the development hosting site:
 ```bash
