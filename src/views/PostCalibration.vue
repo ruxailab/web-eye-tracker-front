@@ -1,15 +1,62 @@
 <template>
     <div class="scroll-container">
-        <canvas id="canvas" style="width: 100%; height: 100%;" @click="handleCanvasClick" />
+        <v-alert v-if="restoreError" type="error" prominent>
+            {{ restoreError }}
+            <v-btn v-if="!redirectingToRuxailab" text to="/dashboard">My Calibrations</v-btn>
+        </v-alert>
+        <template v-else>
+        <div class="post-header">
+            <div v-if="modelComparison" class="active-model-badge">
+                <v-chip small color="indigo" dark class="mr-2 font-weight-medium">
+                    <v-icon left x-small>mdi-eye</v-icon>
+                    Canvas: {{ activeCanvasModel }}
+                </v-chip>
+                <v-chip v-if="compareModel" small color="deep-orange" dark class="font-weight-medium">
+                    Overlay: {{ compareModel }}
+                </v-chip>
+            </div>
+            <v-spacer />
+            <v-btn v-if="redirectingToRuxailab" @click="sendCalibToRuxailab" color="success"
+                :loading="savingCalib" :disabled="savingCalib || sentToRuxailab">Send this calib to
+                Ruxailab</v-btn>
+            <v-btn icon aria-label="Calibration settings" title="Calibration settings" @click="callConfigModal">
+                <v-icon>mdi-cog</v-icon>
+            </v-btn>
+            <v-btn v-if="$route.query.redirectingToRuxailab !== 'true'" class="back-to-calibrations" color="primary" outlined to="/dashboard">
+                <v-icon left>mdi-arrow-left</v-icon>
+                My Calibrations
+            </v-btn>
+        </div>
 
-        <div v-if="modelComparison" class="active-model-badge">
-            <v-chip small color="indigo" dark class="mr-2 font-weight-medium">
-                <v-icon left x-small>mdi-eye</v-icon>
-                Canvas: {{ activeCanvasModel }}
-            </v-chip>
-            <v-chip v-if="compareModel" small color="deep-orange" dark class="font-weight-medium">
-                Overlay: {{ compareModel }}
-            </v-chip>
+        <div v-if="saveError || sessionWarning || (fromDashboard && !modelComparison)" class="post-alerts">
+            <v-alert v-if="saveError" type="error" dense>{{ saveError }}</v-alert>
+            <v-alert v-if="sessionWarning" type="warning" dense>{{ sessionWarning }}</v-alert>
+            <v-alert v-if="fromDashboard && !modelComparison" type="warning" dense>
+                Model comparison is unavailable: the saved data may be incomplete or recalculation did not return a comparison.
+            </v-alert>
+        </div>
+
+        <div class="calibration-board">
+            <div class="board-toolbar">
+                <span>Drag to pan · Scroll to zoom</span>
+                <v-spacer />
+                <v-btn icon small aria-label="Zoom out" title="Zoom out" @click="zoomAtCenter(1 / 1.25)">
+                    <v-icon>mdi-minus</v-icon>
+                </v-btn>
+                <span class="board-zoom">{{ Math.round(boardView.zoom * 100) }}%</span>
+                <v-btn icon small aria-label="Zoom in" title="Zoom in" @click="zoomAtCenter(1.25)">
+                    <v-icon>mdi-plus</v-icon>
+                </v-btn>
+                <v-btn text small @click="fitBoard">Fit all</v-btn>
+            </div>
+            <div v-if="!referenceFrame" class="board-notice">
+                Original screen dimensions are unavailable; only recorded points are shown.
+            </div>
+            <canvas ref="calibrationCanvas" class="calibration-canvas"
+                aria-label="Calibration board: drag to pan, scroll to zoom, and click a calibration point for details"
+                @pointerdown="startPan" @pointermove="movePan" @pointerup="endPan"
+                @pointercancel="cancelPan" @lostpointercapture="cancelPan"
+                @wheel.prevent="zoomWithWheel" />
         </div>
 
         <div>
@@ -17,12 +64,9 @@
                 :dialog="dialog" :pointNumber="pointNumber" :predictionX="predictionX" :predictionY="predictionY"
                 @close="dialogCancel" @select="select" />
         </div>
-        <ConfigModal :configDialog="configDialog" :saving="savingCalib" @close="configDialogCancel"
+        <ConfigModal :configDialog="configDialog" :saving="savingCalib" :save-error="saveError"
+            :integrated="redirectingToRuxailab" @close="configDialogCancel"
             @recalib="recalibrate" @save="saveCalib" />
-        <v-col class="pa-0">
-            <DraggableFloatingButton @click="callConfigModal" :icon="'mdi-cog'" />
-        </v-col>
-
         <ModelComparisonPanel
             v-if="modelComparison"
             :comparison="modelComparison"
@@ -34,24 +78,26 @@
             @reset-to-selected="handleResetToSelected"
         />
 
-        <div class="button-overlay">
-            <v-btn @click="recalibrate" color="primary">Recalibrate all points</v-btn>
-            <v-btn v-if="redirectingToRuxailab" @click="sendCalibToRuxailab" color="success">Send this calib to
-                Ruxailab</v-btn>
-        </div>
+        </template>
     </div>
 </template>
 
 <script>
 import PointModal from '@/components/calibration/PointModal.vue'
-import DraggableFloatingButton from '@/components/general/DraggableFloatingButton.vue'
 import ConfigModal from '@/components/calibration/ConfigModal.vue'
 import ModelComparisonPanel from '@/components/calibration/ModelComparisonPanel.vue'
+import firebase from 'firebase/app'
+import 'firebase/auth'
+import {
+    createPostCalibrationSessionId, readPostCalibrationSession, savePostCalibrationSession,
+} from '@/services/postCalibrationSession'
+import {
+    calibrationBounds, fitCalibrationBounds, zoomCalibrationView, calibrationWorldPoint,
+} from '@/services/calibrationBoard'
 
 export default {
     components: {
         PointModal,
-        DraggableFloatingButton,
         ConfigModal,
         ModelComparisonPanel
     },
@@ -69,27 +115,47 @@ export default {
             predictionY: [],
             redirectingToRuxailab: false,
             savingCalib: false,
+            sentToRuxailab: false,
+            saveError: '',
+            restoreError: '',
+            sessionWarning: '',
+            sessionId: null,
+            canvasReady: false,
             activeCanvasModel: null,
             compareModel: null,
             activeSplit: 'leave_one_point_out',
             useComparisonCanvas: false,
             comparePatternOverlay: [],
+            originalPattern: [],
+            boardView: { zoom: 1, x: 0, y: 0 },
+            boardFitZoom: 1,
+            boardSize: { width: 0, height: 0 },
+            panGesture: null,
         }
     },
 
     async mounted() {
-        await this.verifyFromRuxailab()
-        if (this.modelComparison && this.modelComparison.selected_model) {
-            this.activeCanvasModel = this.modelComparison.selected_model
-        } else {
-            this.activeCanvasModel = this.$store.state.calibration.models || 'Linear Regression'
-        }
-        this.applyCalibResult()
-        this.initCanvas()
-        this.drawCalibPoints()
+        window.addEventListener('resize', this.handleBoardResize)
+        await this.initializeSession()
+    },
+
+    beforeDestroy() {
+        window.removeEventListener('resize', this.handleBoardResize)
+        if (this._boardResizeObserver) this._boardResizeObserver.disconnect()
     },
 
     computed: {
+        referenceFrame() {
+            const source = this.$store.state.calibration.runtime.sourceScreen
+            if (source && Number.isFinite(source.width) && source.width > 0 &&
+                Number.isFinite(source.height) && source.height > 0) return source
+            const dataset = this.modelComparison?.dataset
+            if (dataset && Number.isFinite(dataset.screen_width) && dataset.screen_width > 0 &&
+                Number.isFinite(dataset.screen_height) && dataset.screen_height > 0) {
+                return { width: dataset.screen_width, height: dataset.screen_height }
+            }
+            return null
+        },
         radius() {
             return this.$store.state.calibration.radius
         },
@@ -123,29 +189,121 @@ export default {
     },
 
     watch: {
+        '$route.query.session'(id) {
+            if (id !== this.sessionId) this.initializeSession()
+        },
         threshold() {
-            this.drawCalibPoints()
+            if (this.canvasReady) {
+                this.drawCalibPoints()
+                this.persistSession()
+            }
         },
         mockPattern() {
-            this.drawCalibPoints()
+            if (this.canvasReady) {
+                this.drawCalibPoints()
+                this.persistSession()
+            }
         }
     },
 
     methods: {
-        getViewportScale() {
-            const ds = this.modelComparison?.dataset
-            if (ds && ds.screen_width && ds.screen_height && this.pattern.some(p => p.rawX != null)) {
-                return {
-                    sx: window.innerWidth / ds.screen_width,
-                    sy: window.innerHeight / ds.screen_height,
-                }
+      async initializeSession() {
+        this.canvasReady = false
+        await this.verifyFromRuxailab()
+        this.restoreError = ''
+        if (this.$route.query.session) {
+            try {
+                this.sessionId = this.$route.query.session
+                this.restoreSession()
+            } catch (error) {
+                console.error('Could not restore calibration:', error)
+                this.restoreError = this.redirectingToRuxailab
+                    ? 'Could not restore this calibration. Please reopen it from RUXAILAB.'
+                    : 'Could not restore this calibration. Return to My Calibrations or start a new one.'
+                return
             }
-            return { sx: 1, sy: 1 }
+        } else if (this.pattern.length && !this.sessionId) {
+            try {
+                this.sessionId = createPostCalibrationSessionId()
+                if (this.persistSession()) {
+                    await this.$router.replace({
+                        query: { ...this.$route.query, session: this.sessionId },
+                    })
+                }
+            } catch (error) {
+                console.error('Could not prepare calibration refresh recovery:', error)
+                this.sessionWarning = 'This calibration could not be stored temporarily and may be lost on refresh.'
+            }
+        } else {
+            this.restoreError = this.redirectingToRuxailab
+                ? 'Could not restore this calibration. Please reopen it from RUXAILAB.'
+                : 'Could not restore this calibration. Return to My Calibrations or start a new one.'
+            return
+        }
+        await this.$nextTick()
+        if (this.pattern.some(point => Number.isFinite(point.rawX) && Number.isFinite(point.rawY))) {
+            this.$store.commit('setCalibrationPattern', this.pattern.map(point =>
+                Number.isFinite(point.rawX) && Number.isFinite(point.rawY)
+                    ? { ...point, x: point.rawX, y: point.rawY } : point
+            ))
+        }
+        this.originalPattern = this.pattern.map(point => ({ ...point }))
+        if (this.modelComparison && this.modelComparison.selected_model) {
+            this.activeCanvasModel = this.modelComparison.selected_model
+        } else {
+            this.activeCanvasModel = this.$store.state.calibration.models || 'Linear Regression'
+        }
+        this.applyCalibResult()
+        this.canvasReady = true
+        this.fitBoard()
+      },
+        persistSession() {
+            try {
+                const state = this.$store.state.calibration
+                const calibration = { ...state }
+                delete calibration.calibrations
+                delete calibration.integrationToken
+                const user = firebase.auth().currentUser
+                if (!this.redirectingToRuxailab && (!user || user.isAnonymous)) {
+                    throw new Error('Authenticated user is required')
+                }
+                savePostCalibrationSession(this.sessionId, {
+                    version: 1,
+                    integrated: this.redirectingToRuxailab,
+                    uid: this.redirectingToRuxailab ? null : user.uid,
+                    integrationToken: this.redirectingToRuxailab ? state.integrationToken : null,
+                    sentToRuxailab: this.sentToRuxailab,
+                    calibration,
+                    result: this.calibValidationResult,
+                })
+                this.sessionWarning = ''
+                return true
+            } catch (error) {
+                console.error('Could not save temporary calibration session:', error)
+                this.sessionWarning = 'This calibration could not be stored temporarily and may be lost on refresh.'
+                return false
+            }
+        },
+
+        restoreSession() {
+            const snapshot = readPostCalibrationSession(this.sessionId)
+            const user = firebase.auth().currentUser
+            if (!snapshot || snapshot.integrated !== this.redirectingToRuxailab ||
+                (!snapshot.integrated && (!user || user.isAnonymous || snapshot.uid !== user.uid))) {
+                throw new Error('No matching calibration session')
+            }
+            const calibration = snapshot.calibration
+            this.$store.commit('setCalibrationConfig', calibration)
+            this.$store.commit('setCalibName', calibration.calibName)
+            this.$store.commit('setStudyId', calibration.studyId)
+            this.$store.commit('setUserId', calibration.userId)
+            this.$store.commit('setRuntimeData', calibration.runtime)
+            this.$store.commit('setCalibValidationResult', snapshot.result ?? null)
+            this.sentToRuxailab = snapshot.sentToRuxailab === true
         },
 
         extractPointsFromMap(sourceMap) {
             if (!sourceMap) return []
-            const { sx, sy } = this.getViewportScale()
 
             return this.pattern.map((p, idx) => {
                 let bestData = null
@@ -153,7 +311,9 @@ export default {
                 const targetX = p.rawX != null ? p.rawX : p.x
                 const targetY = p.rawY != null ? p.rawY : p.y
 
-                Object.keys(sourceMap).forEach(xStr => {
+                if (this.$store.state.calibration.runtime.sourceScreen && p.rawX != null && p.rawY != null) {
+                    bestData = sourceMap[String(targetX).split('.')[0]]?.[String(targetY).split('.')[0]] || null
+                } else Object.keys(sourceMap).forEach(xStr => {
                     if (!/^-?\d+(\.\d+)?$/.test(xStr)) return
                     const innerObj = sourceMap[xStr]
                     if (!innerObj || typeof innerObj !== 'object' || Array.isArray(innerObj)) return
@@ -183,8 +343,8 @@ export default {
 
                 return {
                     ...p,
-                    predictionX: (bestData.predicted_x || []).map(v => v * sx),
-                    predictionY: (bestData.predicted_y || []).map(v => v * sy),
+                    predictionX: bestData.predicted_x || [],
+                    predictionY: bestData.predicted_y || [],
                     precision: bestData.PrecisionSD,
                     accuracy: bestData.Accuracy
                 }
@@ -211,7 +371,8 @@ export default {
                 if (compMap) sourceMap = compMap
             }
 
-            const adapted = this.extractPointsFromMap(sourceMap)
+            const hasPointMap = Object.keys(sourceMap).some(key => /^-?\d+(\.\d+)?$/.test(key))
+            const adapted = hasPointMap ? this.extractPointsFromMap(sourceMap) : this.originalPattern.map(point => ({ ...point }))
             this.$store.commit('setCalibrationPattern', adapted)
 
             if (this.compareModel && this.modelComparison) {
@@ -258,9 +419,7 @@ export default {
         },
 
         async verifyFromRuxailab() {
-            const params = new URLSearchParams(window.location.search)
-            const redirectParam = params.get('redirectingToRuxailab')
-            this.redirectingToRuxailab = redirectParam === 'true'
+            this.redirectingToRuxailab = this.$route.query.redirectingToRuxailab === 'true'
         },
 
         callConfigModal() {
@@ -272,20 +431,29 @@ export default {
         },
 
         async sendCalibToRuxailab() {
-            const screenHeight = window.screen.height
-            const screenWidth = window.screen.width
+            this.savingCalib = true
+            this.saveError = ''
+            try {
+                const screenHeight = window.screen.height
+                const screenWidth = window.screen.width
 
-            await this.$store.dispatch('sendData', {
-                fromRuxailab: true,
-                circleIrisPoints: this.circleIrisPoints,
-                calibPredictionPoints: this.calibPredictionPoints,
-                screenHeight,
-                screenWidth,
-                k: this.$store.state.calibration.pointNumber,
-                threshold: this.threshold,
-                userId: this.$store.state.userId,
-                studyId: this.$store.state.studyId,
-            })
+                await this.$store.dispatch('sendData', {
+                    fromRuxailab: true,
+                    circleIrisPoints: this.circleIrisPoints,
+                    calibPredictionPoints: this.calibPredictionPoints,
+                    screenHeight,
+                    screenWidth,
+                    k: this.$store.state.calibration.pointNumber,
+                    threshold: this.threshold,
+                })
+                this.sentToRuxailab = true
+                this.persistSession()
+            } catch (error) {
+                console.error('Could not send calibration:', error)
+                this.saveError = 'Could not send calibration. Please try again or reopen calibration from RUXAILAB.'
+            } finally {
+                this.savingCalib = false
+            }
         },
 
         select(pointNumber) {
@@ -295,21 +463,103 @@ export default {
             )
         },
 
+        fitBoard() {
+            const canvas = this.$refs.calibrationCanvas
+            if (!canvas) return
+            if (typeof ResizeObserver !== 'undefined' && this._observedCanvas !== canvas) {
+                if (this._boardResizeObserver) this._boardResizeObserver.disconnect()
+                this._boardResizeObserver = new ResizeObserver(() => this.handleBoardResize())
+                this._boardResizeObserver.observe(canvas)
+                this._observedCanvas = canvas
+            }
+            const rect = canvas.getBoundingClientRect()
+            const bounds = calibrationBounds(this.pattern, this.comparePatternOverlay, this.referenceFrame)
+            const view = fitCalibrationBounds(bounds, rect.width, rect.height)
+            if (!view) return
+            this.boardView = view
+            this.boardFitZoom = view.zoom
+            this.drawCalibPoints()
+        },
+
+        handleBoardResize() {
+            if (!this.canvasReady || !this.$refs.calibrationCanvas) return
+            const rect = this.$refs.calibrationCanvas.getBoundingClientRect()
+            if (!this.boardSize.width || !this.boardSize.height) {
+                this.fitBoard()
+                return
+            }
+            this.boardView = {
+                ...this.boardView,
+                x: this.boardView.x + (rect.width - this.boardSize.width) / 2,
+                y: this.boardView.y + (rect.height - this.boardSize.height) / 2,
+            }
+            this.drawCalibPoints()
+        },
+
+        zoomBoard(x, y, factor) {
+            const zoom = Math.min(this.boardFitZoom * 20,
+                Math.max(this.boardFitZoom / 10, this.boardView.zoom * factor))
+            this.boardView = zoomCalibrationView(this.boardView, x, y, zoom)
+            this.drawCalibPoints()
+        },
+
+        zoomAtCenter(factor) {
+            const rect = this.$refs.calibrationCanvas.getBoundingClientRect()
+            this.zoomBoard(rect.width / 2, rect.height / 2, factor)
+        },
+
+        zoomWithWheel(event) {
+            const rect = event.currentTarget.getBoundingClientRect()
+            this.zoomBoard(event.clientX - rect.left, event.clientY - rect.top,
+                Math.exp(-event.deltaY * 0.0015))
+        },
+
+        startPan(event) {
+            if (event.button !== 0 || this.panGesture) return
+            this.panGesture = {
+                pointerId: event.pointerId, x: event.clientX, y: event.clientY,
+                viewX: this.boardView.x, viewY: this.boardView.y, moved: false,
+            }
+            event.currentTarget.setPointerCapture(event.pointerId)
+        },
+
+        movePan(event) {
+            const gesture = this.panGesture
+            if (!gesture || gesture.pointerId !== event.pointerId) return
+            const dx = event.clientX - gesture.x
+            const dy = event.clientY - gesture.y
+            if (!gesture.moved && Math.hypot(dx, dy) < 4) return
+            gesture.moved = true
+            this.boardView = { ...this.boardView, x: gesture.viewX + dx, y: gesture.viewY + dy }
+            this.drawCalibPoints()
+        },
+
+        endPan(event) {
+            const gesture = this.panGesture
+            if (!gesture || gesture.pointerId !== event.pointerId) return
+            this.panGesture = null
+            if (!gesture.moved) this.handleCanvasClick(event)
+            if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+                event.currentTarget.releasePointerCapture(event.pointerId)
+            }
+        },
+
+        cancelPan(event) {
+            if (this.panGesture?.pointerId === event.pointerId) this.panGesture = null
+        },
+
         handleCanvasClick(event) {
             const canvas = event.currentTarget
             const rect = canvas.getBoundingClientRect()
-            const scaleX = canvas.width / rect.width
-            const scaleY = canvas.height / rect.height
-            const clickX = (event.clientX - rect.left) * scaleX
-            const clickY = (event.clientY - rect.top) * scaleY
+            const click = calibrationWorldPoint(this.boardView, event.clientX - rect.left, event.clientY - rect.top)
 
             let closestIndex = -1
             let minDist = Infinity
-            const hitRadius = 30
+            const hitRadius = 30 / this.boardView.zoom
 
             for (let i = 0; i < this.pattern.length; i++) {
                 const p = this.pattern[i]
-                const dist = this.euclidianDistance(p.x, clickX, p.y, clickY)
+                const dist = this.euclidianDistance(p.x, click.x, p.y, click.y)
                 if (dist < minDist) {
                     minDist = dist
                     closestIndex = i
@@ -390,9 +640,13 @@ export default {
         },
         async saveCalib() {
             this.savingCalib = true
+            this.saveError = ''
             try {
                 await this.$store.dispatch('saveCalib')
                 this.$router.push('/dashboard')
+            } catch (error) {
+                console.error('Could not save calibration:', error)
+                this.saveError = 'Could not save calibration. Please try again.'
             } finally {
                 this.savingCalib = false
             }
@@ -413,19 +667,38 @@ export default {
         },
 
         initCanvas() {
-            const canvas = document.getElementById('canvas')
-            console.log('🖼️ Canvas:', canvas)
-            canvas.width = window.innerWidth
-            canvas.height = window.innerHeight
-
+            const canvas = this.$refs.calibrationCanvas
+            const rect = canvas.getBoundingClientRect()
+            const ratio = window.devicePixelRatio || 1
+            canvas.width = Math.round(rect.width * ratio)
+            canvas.height = Math.round(rect.height * ratio)
+            this.boardSize = { width: rect.width, height: rect.height }
             const ctx = canvas.getContext('2d')
-            ctx.clearRect(0, 0, canvas.width, canvas.height)
-            ctx.fillStyle = this.backgroundColor
-            ctx.fillRect(0, 0, canvas.width, canvas.height)
+            ctx.setTransform(ratio, 0, 0, ratio, 0, 0)
+            ctx.fillStyle = '#eceff1'
+            ctx.fillRect(0, 0, rect.width, rect.height)
+            const view = this.boardView
+            ctx.setTransform(ratio * view.zoom, 0, 0, ratio * view.zoom, ratio * view.x, ratio * view.y)
+            if (this.referenceFrame) {
+                ctx.fillStyle = this.backgroundColor
+                ctx.fillRect(0, 0, this.referenceFrame.width, this.referenceFrame.height)
+                ctx.strokeStyle = '#78909c'
+                ctx.lineWidth = 1 / view.zoom
+                ctx.strokeRect(0, 0, this.referenceFrame.width, this.referenceFrame.height)
+                ctx.lineWidth = 1
+                ctx.save()
+                ctx.setTransform(ratio, 0, 0, ratio, 0, 0)
+                ctx.fillStyle = '#37474f'
+                ctx.font = '600 13px sans-serif'
+                const label = `Screen (${this.referenceFrame.width} × ${this.referenceFrame.height} px)`
+                const labelX = Math.min(view.x, Math.max(0, rect.width - ctx.measureText(label).width))
+                ctx.fillText(label, labelX, view.y - 6)
+                ctx.restore()
+            }
         },
 
         drawCentroid(x, y, r, color) {
-            const ctx = document.getElementById('canvas').getContext('2d')
+            const ctx = this.$refs.calibrationCanvas.getContext('2d')
             ctx.fillStyle = color
             ctx.beginPath()
             ctx.arc(x, y, r, 0, Math.PI * 2)
@@ -433,7 +706,7 @@ export default {
         },
 
         drawPoints(x, y, r, color) {
-            const ctx = document.getElementById('canvas').getContext('2d')
+            const ctx = this.$refs.calibrationCanvas.getContext('2d')
             ctx.fillStyle = color
             ctx.beginPath()
             ctx.arc(x, y, r, 0, Math.PI * 2)
@@ -441,7 +714,7 @@ export default {
         },
 
         drawCalibMarks(x, y, s, color) {
-            const ctx = document.getElementById('canvas').getContext('2d')
+            const ctx = this.$refs.calibrationCanvas.getContext('2d')
             ctx.strokeStyle = color
 
             ctx.beginPath()
@@ -456,7 +729,7 @@ export default {
         },
 
         drawDash(fx, fy, tx, ty, color) {
-            const ctx = document.getElementById('canvas').getContext('2d')
+            const ctx = this.$refs.calibrationCanvas.getContext('2d')
             ctx.strokeStyle = color
             ctx.setLineDash([5, 5])
             ctx.beginPath()
@@ -480,31 +753,77 @@ export default {
 <style>
 .scroll-container {
     width: 100%;
-    position: relative;
-}
-
-.instructions-overlay {
-    position: fixed;
-    top: 90px;
-    right: 24px;
-    z-index: 999;
-    max-width: 300px;
-}
-
-.button-overlay {
-    position: fixed;
-    bottom: 20px;
-    left: 24px;
+    height: 100vh;
+    height: 100dvh;
     display: flex;
-    gap: 12px;
-    z-index: 20;
+    flex-direction: column;
+    position: relative;
+    padding: 16px;
+}
+
+.post-header,
+.board-toolbar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.post-header {
+    min-height: 36px;
+    margin-bottom: 12px;
+}
+
+.post-header,
+.post-alerts,
+.board-toolbar,
+.board-notice {
+    flex-shrink: 0;
+}
+
+.calibration-board {
+    display: flex;
+    flex-direction: column;
+    flex: 1 0 auto;
+    overflow: hidden;
+    border: 1px solid #cfd8dc;
+    border-radius: 6px;
+}
+
+.board-toolbar {
+    padding: 8px 12px;
+    background: #fff;
+}
+
+.board-zoom {
+    min-width: 48px;
+    text-align: center;
+}
+
+.board-notice {
+    padding: 4px 12px 8px;
+    background: #fff;
+}
+
+.calibration-canvas {
+    display: block;
+    width: 100%;
+    height: 0;
+    min-height: 320px;
+    flex: 1 0 320px;
+    cursor: grab;
+    touch-action: none;
+}
+
+.calibration-canvas:active {
+    cursor: grabbing;
+}
+
+.post-alerts .v-alert {
+    margin-bottom: 12px;
 }
 
 .active-model-badge {
-    position: fixed;
-    top: 16px;
-    left: 20px;
-    z-index: 25;
     display: flex;
     align-items: center;
 }
