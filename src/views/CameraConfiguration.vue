@@ -227,6 +227,7 @@
 <script>
 import Toolbar from "@/components/general/Toolbar.vue";
 import BlinkTresholdCard from "@/components/calibration/BlinkTresholdCard.vue";
+import { isFullscreen, requestFullscreen } from "@/services/fullscreen";
 
 const tf = require("@tensorflow/tfjs");
 const faceLandmarksDetection = require("@tensorflow-models/face-landmarks-detection");
@@ -313,22 +314,8 @@ export default {
     }
   },
   methods: {
-    isFullscreen() {
-      return !!(
-        document.fullscreenElement ||
-        document.webkitFullscreenElement ||
-        document.mozFullScreenElement ||
-        document.msFullscreenElement
-      );
-    },
-    requestFullscreen(element) {
-      const el = element || document.documentElement;
-      if (el.requestFullscreen) return el.requestFullscreen();
-      if (el.mozRequestFullScreen) return el.mozRequestFullScreen();
-      if (el.webkitRequestFullscreen) return el.webkitRequestFullscreen();
-      if (el.msRequestFullscreen) return el.msRequestFullscreen();
-      return Promise.reject(new Error("Fullscreen API not supported"));
-    },
+    isFullscreen,
+    requestFullscreen,
     async tryEnterFullscreen() {
       this.fullscreenError = "";
       try {

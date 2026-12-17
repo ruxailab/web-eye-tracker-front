@@ -26,7 +26,7 @@ const boardFile = path.resolve(__dirname, '../src/services/calibrationBoard.js')
 const board = loadModule(boardFile, fs.readFileSync(boardFile, 'utf8'));
 const sessionId = '1'.repeat(32);
 
-function loadView(user) {
+function loadView(user, fullscreen = { isFullscreen: () => true, requestFullscreen: async () => {} }) {
   const filename = path.resolve(__dirname, '../src/views/PostCalibration.vue');
   const source = compiler.parseComponent(fs.readFileSync(filename, 'utf8')).script.content;
   return loadModule(filename, source, {
@@ -35,6 +35,7 @@ function loadView(user) {
     '@/components/calibration/ModelComparisonPanel.vue': {},
     '@/services/postCalibrationSession': session,
     '@/services/calibrationBoard': board,
+    '@/services/fullscreen': fullscreen,
     'firebase/app': { auth: () => ({ currentUser: user.current }) },
     'firebase/auth': {},
   }).default;
@@ -80,6 +81,7 @@ function calibration(fromDashboard = false) {
   return {
     calibName: 'example', userId: 'owner', studyId: 'study',
     fromDashboard, integrationToken: 'a'.repeat(64), calibrations: [{ id: 'excluded' }],
+    sourceCalibration: { id: 'original', source: 'standalone', userId: 'user-1', studyId: null },
     runtime: {
       usedPattern: [{ x: 10, y: 20, predictionX: [12], predictionY: [22] }],
       circleIrisPoints: [{ left_iris_x: 0.1 }],
@@ -111,6 +113,7 @@ test('restores saved and unsaved standalone data only for the same signed-in use
     methods.restoreSession.call(restored);
     assert.deepEqual(restored.$store.state.calibration.runtime, original.runtime);
     assert.equal(restored.$store.state.calibration.fromDashboard, fromDashboard);
+    assert.deepEqual(restored.$store.state.calibration.sourceCalibration, original.sourceCalibration);
     assert.deepEqual(restored.$store.state.predict.calibValidationResult, result);
   }
   user.current = { uid: 'user-2', isAnonymous: false };
@@ -119,6 +122,27 @@ test('restores saved and unsaved standalone data only for the same signed-in use
   }), /matching calibration session/);
   session.clearPostCalibrationSession();
   assert.equal(session.readPostCalibrationSession(sessionId), null);
+});
+
+test('legacy standalone sessions without origin cannot accidentally create a duplicate', async () => {
+  global.sessionStorage = memoryStorage();
+  const methods = loadView({ current: { uid: 'user-1', isAnonymous: false } }).methods;
+  const oldCalibration = calibration();
+  delete oldCalibration.sourceCalibration;
+  session.savePostCalibrationSession(sessionId, {
+    version: 1, integrated: false, uid: 'user-1', integrationToken: null,
+    sentToRuxailab: false, calibration: oldCalibration, result: null,
+  });
+  const store = makeStore();
+  const view = {
+    $store: store, redirectingToRuxailab: false, sessionId,
+    savingCalib: false, fromDashboard: false,
+    get sourceCalibration() { return this.$store.state.calibration.sourceCalibration; },
+  };
+  methods.restoreSession.call(view);
+  store.dispatch = () => { throw new Error('must not save'); };
+  await methods.saveCalib.call(view);
+  assert.match(view.saveError, /older session cannot be saved safely/);
 });
 
 test('saving standalone results prevents duplicates and retains saved status if navigation fails', async () => {
@@ -190,6 +214,143 @@ test('a successful standalone save opens My Calibrations', async () => {
   assert.equal(destination, '/dashboard');
   assert.equal(view.fromDashboard, true);
   assert.equal(view.savingCalib, false);
+});
+
+test('recalibration opens recording regardless of navigation history', async () => {
+  const Vue = require('vue');
+  const Router = require('vue-router');
+  Vue.use(Router);
+  const methods = loadView({ current: { uid: 'user-1', isAnonymous: false } }).methods;
+  for (const previous of [null, '/dashboard', '/calibration/record']) {
+    const router = new Router({
+      mode: 'abstract',
+      routes: ['/dashboard', '/calibration/record', '/postCalibration']
+        .map((path) => ({ path, component: {} })),
+    });
+    if (previous) await router.push(previous);
+    await router.push('/postCalibration?session=abc');
+    const view = {
+      $router: router, $store: { state: { calibration: { pointNumber: 5 } } },
+      savingCalib: false, recalibrating: false, recalibrationError: '',
+    };
+    await methods.recalibrate.call(view);
+    assert.equal(router.currentRoute.path, '/calibration/record');
+    assert.equal(view.recalibrationError, '');
+    assert.equal(view.recalibrating, false);
+  }
+});
+
+test('recalibration blocks study, foreign and unidentified saved calibrations', async () => {
+  const methods = loadView({ current: { uid: 'user-1', isAnonymous: false } }).methods;
+  let navigations = 0;
+  const view = {
+    fromDashboard: true, sourceCalibration: null,
+    $router: { push: async () => { navigations++; } },
+    $store: { state: { calibration: { pointNumber: 5 } } },
+    savingCalib: false, recalibrating: false, recalibrationError: '',
+  };
+  await methods.recalibrate.call(view);
+  assert.match(view.recalibrationError, /Reopen/);
+  for (const source of [
+    { id: 'study', source: 'study', studyId: 'study-1', userId: 'user-1' },
+    { id: 'other', source: 'standalone', studyId: null, userId: 'user-2' },
+  ]) {
+    view.sourceCalibration = source;
+    await methods.recalibrate.call(view);
+    assert.match(view.recalibrationError, /Only your own standalone/);
+  }
+  assert.equal(navigations, 0);
+  view.sourceCalibration = { id: 'original', source: 'standalone', studyId: null, userId: 'user-1' };
+  await methods.recalibrate.call(view);
+  assert.equal(navigations, 1);
+});
+
+test('recalibration reports invalid point counts or navigation failures', async () => {
+  const methods = loadView({ current: { uid: 'user-1', isAnonymous: false } }).methods;
+  let calls = 0;
+  const view = {
+    $store: { state: { calibration: { pointNumber: null } } },
+    $router: { push: async () => { calls++; throw new Error('navigation failed'); } },
+    savingCalib: false, recalibrating: false, recalibrationError: '',
+  };
+  await methods.recalibrate.call(view);
+  assert.equal(calls, 0);
+  assert.match(view.recalibrationError, /supported point count/);
+  view.$store.state.calibration.pointNumber = '5';
+  const previousError = console.error;
+  console.error = () => {};
+  try {
+    await methods.recalibrate.call(view);
+  } finally {
+    console.error = previousError;
+  }
+  assert.equal(calls, 1);
+  assert.match(view.recalibrationError, /Could not start recalibration/);
+  assert.equal(view.recalibrating, false);
+});
+
+test('recalibration requests fullscreen before navigating and reports denial', async () => {
+  let fullscreen = false;
+  let deny = false;
+  const actions = [];
+  const methods = loadView({ current: null }, {
+    isFullscreen: () => fullscreen,
+    requestFullscreen: () => {
+      actions.push('fullscreen');
+      if (deny) return Promise.reject(new Error('blocked'));
+      fullscreen = true;
+      return Promise.resolve();
+    },
+  }).methods;
+  const view = {
+    $store: { state: { calibration: { pointNumber: 5 } } },
+    $router: { push: async () => { actions.push('navigate'); } },
+    savingCalib: false, recalibrating: false, recalibrationError: '',
+  };
+  const starting = methods.recalibrate.call(view);
+  assert.deepEqual(actions, ['fullscreen']);
+  await starting;
+  assert.deepEqual(actions, ['fullscreen', 'navigate']);
+
+  actions.length = 0;
+  fullscreen = false;
+  deny = true;
+  const previousError = console.error;
+  console.error = () => {};
+  try {
+    await methods.recalibrate.call(view);
+  } finally {
+    console.error = previousError;
+  }
+  assert.deepEqual(actions, ['fullscreen']);
+  assert.match(view.recalibrationError, /Could not enter fullscreen/);
+  assert.equal(view.recalibrating, false);
+});
+
+test('fullscreen helper handles standard and prefixed browser APIs', async () => {
+  const filename = path.resolve(__dirname, '../src/services/fullscreen.js');
+  const fullscreen = loadModule(filename, fs.readFileSync(filename, 'utf8'));
+  const previousDocument = global.document;
+  let calls = 0;
+  global.document = {
+    fullscreenElement: null,
+    documentElement: { requestFullscreen: async () => { calls++; } },
+  };
+  try {
+    assert.equal(fullscreen.isFullscreen(), false);
+    await fullscreen.requestFullscreen();
+    global.document = {
+      webkitFullscreenElement: {},
+      documentElement: { webkitRequestFullscreen: async () => { calls++; } },
+    };
+    assert.equal(fullscreen.isFullscreen(), true);
+    await fullscreen.requestFullscreen();
+    assert.equal(calls, 2);
+    global.document = { documentElement: {} };
+    await assert.rejects(fullscreen.requestFullscreen(), /not supported/);
+  } finally {
+    global.document = previousDocument;
+  }
 });
 
 test('opens, refreshes and restores the correct calibration for each URL', async () => {

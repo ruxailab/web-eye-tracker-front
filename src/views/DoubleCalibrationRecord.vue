@@ -9,6 +9,7 @@
         </v-card-title>
         <v-card-text>
           Please keep fullscreen on during calibration so the app can measure screen borders correctly.
+          <v-alert v-if="fullscreenError" type="error" dense class="mt-3">{{ fullscreenError }}</v-alert>
         </v-card-text>
         <v-card-actions class="justify-end">
           <v-btn color="#FF425A" dark @click="requestFullscreenAndClose">
@@ -158,7 +159,7 @@
                     <v-icon left>mdi-arrow-left</v-icon>
                     Back
                   </v-btn>
-                  <v-btn x-large color="#002D51" dark @click="startTraining" class="px-8">
+                  <v-btn x-large color="#002D51" dark :disabled="!recordingReady" @click="startTraining" class="px-8">
                     <v-icon left size="28">mdi-play-circle</v-icon>
                     <span class="text-h6">Start Training</span>
                   </v-btn>
@@ -265,6 +266,7 @@
 <script>
 import axios from 'axios';
 import { envConfig } from '../config/environment';
+import { isFullscreen, requestFullscreen } from '@/services/fullscreen';
 
 const faceLandmarksDetection = require("@tensorflow-models/face-landmarks-detection");
 require("@tensorflow/tfjs-backend-webgl");
@@ -304,6 +306,8 @@ export default {
       loadingConfig: false,
 
       fullscreenRequiredDialog: false,
+      fullscreenError: '',
+      recordingReady: false,
       navigationBlockedDialog: false,
       finishingCalibration: false,
       showPressReminder: false,
@@ -394,6 +398,7 @@ export default {
     console.log("chamou drawPoint no created com os valores:", this.usedPattern[0].x, this.usedPattern[0].y);
     this.drawPoint(this.usedPattern[0].x, this.usedPattern[0].y, 1)
     this.advance(this.usedPattern, this.circleIrisPoints, this.msPerCapture)
+    this.recordingReady = true
     console.log("UsedPattern inteiro", this.usedPattern);
 
   },
@@ -445,39 +450,38 @@ export default {
       body.style.overscrollBehavior = "";
       html.style.overscrollBehavior = "";
     },
-    isFullscreen() {
-      return !!(
-        document.fullscreenElement ||
-        document.webkitFullscreenElement ||
-        document.mozFullScreenElement ||
-        document.msFullscreenElement
-      );
-    },
-    requestFullscreen(element) {
-      const el = element || document.documentElement;
-      if (el.requestFullscreen) return el.requestFullscreen();
-      if (el.mozRequestFullScreen) return el.mozRequestFullScreen();
-      if (el.webkitRequestFullscreen) return el.webkitRequestFullscreen();
-      if (el.msRequestFullscreen) return el.msRequestFullscreen();
-      return Promise.reject(new Error("Fullscreen API not supported"));
-    },
+    isFullscreen,
+    requestFullscreen,
     async requestFullscreenAndClose() {
+      this.fullscreenError = '';
       try {
         await this.requestFullscreen(document.documentElement);
       } catch (e) {
-        // Keep dialog open; browser will show its own UI hints if blocked.
+        console.error('Could not enter fullscreen:', e);
+        this.fullscreenError = 'Could not enter fullscreen. Please allow fullscreen and try again.';
       }
       if (this.isFullscreen()) {
         this.fullscreenRequiredDialog = false;
+        this.refreshInitialPoints();
+      } else if (!this.fullscreenError) {
+        this.fullscreenError = 'Could not enter fullscreen. Please allow fullscreen and try again.';
       }
     },
     onFullscreenChange() {
-      if (this.calibrationStarted && !this.calibFinished && !this.isFullscreen()) {
+      if (this.isFullscreen()) {
+        this.refreshInitialPoints();
+      } else if (this.calibrationStarted && !this.calibFinished) {
         clearTimeout(this.pressPromptTimeout);
         this.showPressReminder = false;
         this.fullscreenRequiredDialog = true;
         this.showStepper = true;
       }
+    },
+    refreshInitialPoints() {
+      if (this.calibrationStarted || this.currentStep !== 1 || !this.usedPattern.length) return;
+      const points = this.generatePoints();
+      this.usedPattern.splice(0, this.usedPattern.length, ...points);
+      if (points.length) this.drawPoint(points[0].x, points[0].y, 1);
     },
     schedulePressPrompt() {
       clearTimeout(this.pressPromptTimeout);
@@ -495,10 +499,12 @@ export default {
       }
     },
     startTraining() {
+      if (!this.recordingReady) return;
       if (!this.isFullscreen()) {
         this.fullscreenRequiredDialog = true;
         return;
       }
+      if (!this.calibrationStarted) this.refreshInitialPoints();
       this.showStepper = false;
       this.calibrationStarted = true;
       this.schedulePressPrompt();
@@ -800,6 +806,10 @@ export default {
         sourceScreen: { width: screenWidth, height: screenHeight },
         fromRuxailab: this.fromRuxailab,
       })
+      if (!this.fromRuxailab) {
+        this.$store.commit('setFromDashboard', false)
+        this.$store.commit('setMockPattern', [])
+      }
 
       await this.stopRecord()
       this.calibFinished = true
@@ -956,7 +966,7 @@ export default {
       const width = window.innerWidth
       const height = window.innerHeight
       const offset = this.offset || 100
-      const pointNum = this.$store.state.calibration.pointNumber || 9
+      const pointNum = Number(this.$store.state.calibration.pointNumber || 9)
 
       const possiblePatterns = [
         [

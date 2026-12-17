@@ -47,6 +47,7 @@ export default {
     threshold: 200,
     calibrations: [],
     fromDashboard: false,
+    sourceCalibration: null,
     runtime: {
       circleIrisPoints: [],
       calibPredictionPoints: [],
@@ -79,6 +80,7 @@ export default {
       state.threshold = config.threshold ?? state.threshold;
       state.calibrations = config.calibrations ?? state.calibrations;
       state.fromDashboard = config.fromDashboard ?? state.fromDashboard;
+      state.sourceCalibration = config.sourceCalibration ?? null;
     },
     setThreshold(state, newThreshold) {
       state.threshold = newThreshold;
@@ -156,6 +158,9 @@ export default {
     setFromDashboard(state, newFromDashboard) {
       state.fromDashboard = newFromDashboard;
     },
+    setSourceCalibration(state, sourceCalibration) {
+      state.sourceCalibration = sourceCalibration;
+    },
     setRuntimeData(state, payload) {
       state.runtime.circleIrisPoints = payload.circleIrisPoints;
       state.runtime.calibPredictionPoints = payload.calibPredictionPoints;
@@ -197,6 +202,7 @@ export default {
       state.threshold = 200;
       state.calibrations = [];
       state.fromDashboard = false;
+      state.sourceCalibration = null;
       state.studyId = null;
       state.userId = null;
       state.integrationToken = null;
@@ -237,10 +243,10 @@ export default {
         userId: user.uid,
         studyId: null,
         source: "standalone",
-        createdAt: firebase.firestore.FieldValue.serverTimestamp(),
       };
       delete calibrationData.calibrations;
       delete calibrationData.integrationToken;
+      delete calibrationData.sourceCalibration;
       const modelComparison =
         context.rootState?.predict?.calibValidationResult?.model_comparison ||
         null;
@@ -249,7 +255,25 @@ export default {
       }
       try {
         const calibrationsCollection = db.collection("calibrations");
-        await calibrationsCollection.add(calibrationData);
+        const source = state.sourceCalibration;
+        if (source) {
+          if (typeof source.id !== "string" || !source.id || source.id.includes("/") ||
+              source.source !== "standalone" || source.studyId != null || source.userId !== user.uid) {
+            throw new Error("Only your own standalone calibration can be updated");
+          }
+          delete calibrationData.userId;
+          delete calibrationData.studyId;
+          delete calibrationData.source;
+          calibrationData.modelComparison = modelComparison;
+          calibrationData.updatedAt = firebase.firestore.FieldValue.serverTimestamp();
+          await calibrationsCollection.doc(source.id).update(calibrationData);
+        } else {
+          calibrationData.createdAt = firebase.firestore.FieldValue.serverTimestamp();
+          const created = await calibrationsCollection.add(calibrationData);
+          context.commit("setSourceCalibration", {
+            id: created.id, source: "standalone", studyId: null, userId: user.uid,
+          });
+        }
         console.log("Data successfully saved to calibrations collection!");
       } catch (error) {
         console.error("Error saving data to calibrations collection:", error);
@@ -398,6 +422,12 @@ export default {
         sourceScreen,
       });
       commit("setCalibValidationResult", result);
+      commit("setSourceCalibration", {
+        id: calibData.id ?? null,
+        source: calibData.source ?? null,
+        studyId: calibData.studyId ?? null,
+        userId: calibData.userId ?? null,
+      });
       commit("setFromDashboard", true);
       await router.push("/postCalibration");
     },

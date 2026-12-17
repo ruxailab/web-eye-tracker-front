@@ -261,12 +261,17 @@ width and height in pixels; if they are missing, only points are shown.
 records contain screen dimensions rather than the original viewport size, so
 the rectangle may not exactly represent the calibration area. Points discarded
 by the backend before saving cannot be displayed.
-The settings menu adjusts the prediction distance threshold, offers a return
-to the previous screen to recalibrate all configured points, and provides the
+The settings menu adjusts the prediction distance threshold, starts a new
+calibration of all configured points, and provides the
 standalone save action. Unsaved standalone results can also be saved from the
 button beside My Calibrations. Selecting points highlights them on the board; it does
 not limit the points collected during recalibration. Recalibrating only
 selected points is not currently available.
+Recalibration requests fullscreen before opening the recording screen; allow
+fullscreen if the browser asks. Points are positioned using the fullscreen
+viewport before training begins. Recalibrating an existing standalone
+calibration updates that record when saved, preserving its creation date; only
+its owner can do so. Study calibrations cannot be recalibrated here.
 Point details show mean target error and the mean X/Y standard deviation in
 pixels without assigning quality ratings. Missing metrics are unavailable, and
 the prediction plot uses the same scale on both axes.
@@ -278,6 +283,10 @@ neither the token nor samples are placed in the URL. Scripts on the same origin
 can access this storage, and browser session restoration may retain it. Signing
 out clears it. If storage is unavailable or full, the screen warns that refresh
 recovery is unavailable.
+Standalone sessions saved before origin tracking was added cannot be saved
+safely after refresh: reopen the original record or start a new calibration.
+Deploy the updated RUXAILAB Firestore rules before the frontend so updates to
+existing standalone calibrations are authorized.
 Deploy the RUXAILAB functions, Firestore rules and indexes, Eye Lab API, and
 both frontends together: older clients cannot submit to the protected endpoint.
 

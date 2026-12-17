@@ -18,11 +18,13 @@
 
                 <v-divider class="my-3" />
                 <div class="text-subtitle-1 font-weight-medium">Recalibrate</div>
+                <v-alert v-if="recalibrationError" type="error" dense>{{ recalibrationError }}</v-alert>
                 <v-card outlined class="pa-3 mt-2">
                     <div class="text-subtitle-2">All points</div>
-                    <p class="mt-1 mb-2">Return to the previous screen to recalibrate every configured point.</p>
+                    <p class="mt-1 mb-2">Start a new calibration for every configured point.</p>
                     <v-btn class="recalibrate-all-button text-none" color="primary" outlined
-                        :disabled="saving" @click="recalibrate">Recalibrate all points</v-btn>
+                        :disabled="saving || recalibrating" :loading="recalibrating"
+                        @click="recalibrate">Recalibrate all points</v-btn>
                 </v-card>
                 <v-card outlined class="pa-3 mt-2">
                     <div class="d-flex align-center flex-wrap">
@@ -49,17 +51,17 @@
                         To submit to Ruxailab, use the button on the results screen.
                         Saving to My Calibrations requires a signed-in Eye Lab account.
                     </p>
-                    <p v-else class="mt-1 mb-2">Save this calibration to My Calibrations.</p>
-                    <v-btn class="save-calibration-button text-none" color="primary" :disabled="saving"
-                        :loading="saving" @click="save">Save calibration</v-btn>
+                    <p v-else class="mt-1 mb-2">{{ updating ? 'Update the original calibration in My Calibrations.' : 'Save this calibration to My Calibrations.' }}</p>
+                    <v-btn class="save-calibration-button text-none" color="primary" :disabled="saving || recalibrating"
+                        :loading="saving" @click="save">{{ updating ? 'Update calibration' : 'Save calibration' }}</v-btn>
                 </template>
             </v-card-text>
             <v-divider />
             <v-card-actions class="px-4 py-3">
-                <v-btn color="error" text class="text-none" :disabled="saving"
+                <v-btn color="error" text class="text-none" :disabled="saving || recalibrating"
                     @click="exitToDashboard">Exit to My Calibrations</v-btn>
                 <v-spacer />
-                <v-btn color="primary" text class="text-none" :disabled="saving" @click="aDialog = false">Close</v-btn>
+                <v-btn color="primary" text class="text-none" :disabled="saving || recalibrating" @click="aDialog = false">Close</v-btn>
             </v-card-actions>
         </v-card>
     </v-dialog>
@@ -78,6 +80,18 @@ export default {
             default: false
         },
         saving: {
+            type: Boolean,
+            default: false
+        },
+        recalibrating: {
+            type: Boolean,
+            default: false
+        },
+        recalibrationError: {
+            type: String,
+            default: ''
+        },
+        updating: {
             type: Boolean,
             default: false
         },

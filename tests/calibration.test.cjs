@@ -23,6 +23,7 @@ function loadStore(documents, overrides = {}) {
         assert.ok(['calibrations', 'tests'].includes(name));
         return {
           add: overrides.add,
+          doc: overrides.doc,
           where: (...args) => {
             whereCalls.push(args);
             return { get: async () => {
@@ -103,7 +104,7 @@ test('finishing calibration preserves zero and marks absent point metrics unavai
   assert.equal(usedPattern[2].precision, null);
 });
 
-test('recorded calibration preserves zero and missing point metrics', async () => {
+function loadRecord() {
   const filename = path.resolve(__dirname, '../src/views/DoubleCalibrationRecord.vue');
   const source = require('vue-template-compiler').parseComponent(fs.readFileSync(filename, 'utf8')).script.content;
   const compiled = babel.transformSync(source, {
@@ -115,16 +116,23 @@ test('recorded calibration preserves zero and missing point metrics', async () =
   loaded.paths = Module._nodeModulePaths(path.dirname(filename));
   loaded.require = (id) => {
     if (id === '../config/environment') return { envConfig: {} };
+    if (id === '@/services/fullscreen') return { isFullscreen: () => true, requestFullscreen: async () => {} };
     if (id === '@tensorflow-models/face-landmarks-detection' || id === '@tensorflow/tfjs-backend-webgl') return {};
     return require(id);
   };
   loaded._compile(compiled, filename);
+  return loaded.exports.default;
+}
+
+test('recorded calibration preserves zero and missing point metrics', async () => {
+  const record = loadRecord();
   const usedPattern = [{ x: 1, y: 1 }, { x: 2, y: 2 }, { x: 3, y: 3 }];
+  const commits = [];
   const view = {
-    usedPattern, circleIrisPoints: [], calibPredictionPoints: [],
+    usedPattern, circleIrisPoints: [], calibPredictionPoints: [], fromRuxailab: false,
     $store: {
       state: { calibration: {} },
-      commit() {},
+      commit(name, value) { commits.push([name, value]); },
       dispatch: async (name) => name === 'sendData' ? {
         '1': { '1': { Accuracy: 0, PrecisionSD: 0 } },
         '2': { '2': { Accuracy: null } },
@@ -136,7 +144,7 @@ test('recorded calibration preserves zero and missing point metrics', async () =
   const previousWindow = global.window;
   global.window = { innerHeight: 100, innerWidth: 100 };
   try {
-    await loaded.exports.default.methods.endCalib.call(view);
+    await record.methods.endCalib.call(view);
   } finally {
     global.window = previousWindow;
   }
@@ -146,6 +154,121 @@ test('recorded calibration preserves zero and missing point metrics', async () =
   assert.equal(usedPattern[1].precision, null);
   assert.equal(usedPattern[2].accuracy, null);
   assert.equal(usedPattern[2].precision, null);
+  assert.ok(commits.some(([name, value]) => name === 'setFromDashboard' && value === false));
+  assert.ok(commits.some(([name, value]) => name === 'setMockPattern' && value.length === 0));
+});
+
+test('a new recording starts with all configured points in both phases', async () => {
+  const record = loadRecord();
+  const state = { calibration: { pointNumber: '5' }, detect: { model: {} } };
+  const advances = [];
+  const view = {
+    ...record.data(), offset: 100, mockPattern: [{ x: 100, y: 100 }],
+    $store: { state, commit() {} },
+    verifyFromRuxailab: async () => {},
+    startWebCamCapture: async () => {},
+    drawPoint() {},
+    advance: (...args) => advances.push(args),
+  };
+  view.generatePoints = record.methods.generatePoints.bind(view);
+  const previousWindow = global.window;
+  const previousLog = console.log;
+  global.window = { innerWidth: 1280, innerHeight: 720 };
+  console.log = () => {};
+  try {
+    for (let count = 2; count <= 9; count++) {
+      state.calibration.pointNumber = count;
+      assert.equal(view.generatePoints().length, count);
+    }
+    state.calibration.pointNumber = '5';
+    await record.created.call(view);
+    record.methods.nextStep.call(view);
+  } finally {
+    global.window = previousWindow;
+    console.log = previousLog;
+  }
+  assert.equal(view.usedPattern.length, 5);
+  assert.equal(advances.length, 2);
+  assert.equal(advances[0][0], view.usedPattern);
+  assert.equal(advances[0][1], view.circleIrisPoints);
+  assert.equal(advances[1][0], view.usedPattern);
+  assert.equal(advances[1][1], view.calibPredictionPoints);
+  assert.deepEqual(view.circleIrisPoints, []);
+  assert.deepEqual(view.calibPredictionPoints, []);
+  assert.equal(view.recordingReady, true);
+});
+
+test('training refreshes points in place using fullscreen dimensions', () => {
+  const record = loadRecord();
+  const previousWindow = global.window;
+  global.window = { innerWidth: 1280, innerHeight: 720 };
+  const originalPattern = [{ x: 100, y: 380 }, { x: 700, y: 100 }];
+  const view = {
+    ...record.data(), usedPattern: originalPattern, offset: 100, recordingReady: true,
+    $store: { state: { calibration: { pointNumber: 2 } } },
+    isFullscreen: () => true,
+    drawPoint() {},
+    schedulePressPrompt() {},
+  };
+  view.generatePoints = record.methods.generatePoints.bind(view);
+  view.refreshInitialPoints = record.methods.refreshInitialPoints.bind(view);
+  try {
+    record.methods.onFullscreenChange.call(view);
+    assert.deepEqual(view.usedPattern, [{ x: 100, y: 620 }, { x: 1180, y: 100 }]);
+    global.window.innerWidth = 1920;
+    global.window.innerHeight = 1080;
+    record.methods.startTraining.call(view);
+    global.window.innerWidth = 2560;
+    record.methods.onFullscreenChange.call(view);
+  } finally {
+    global.window = previousWindow;
+  }
+  assert.equal(view.usedPattern, originalPattern);
+  assert.deepEqual(view.usedPattern, [{ x: 100, y: 980 }, { x: 1820, y: 100 }]);
+  assert.equal(view.calibrationStarted, true);
+});
+
+test('training and validation collect every configured point despite a partial selection', async () => {
+  const record = loadRecord();
+  const listeners = new Map();
+  const previousDocument = global.document;
+  const previousLog = console.log;
+  global.document = {
+    addEventListener: (name, handler) => listeners.set(name, handler),
+    removeEventListener: (name, handler) => {
+      if (listeners.get(name) === handler) listeners.delete(name);
+    },
+    getElementById: () => ({ width: 100, height: 100, getContext: () => ({ clearRect() {} }) }),
+  };
+  console.log = () => {};
+  const points = Array.from({ length: 5 }, (_, i) => ({ x: i * 10, y: i * 20 }));
+  const view = {
+    ...record.data(), usedPattern: points, mockPattern: [points[0]], showStepper: false,
+    $store: { commit() {} },
+    isFullscreen: () => true,
+    extract: async (point) => { point.data = [{ leftIris: [1, 2], rightIris: [3, 4] }]; },
+    triggerAnimation: async () => {},
+    schedulePressPrompt() {},
+    drawPoint() {},
+  };
+  view.advance = record.methods.advance.bind(view);
+  view.nextStep = record.methods.nextStep.bind(view);
+  view.savePoint = record.methods.savePoint.bind(view);
+  try {
+    view.advance(points, view.circleIrisPoints, 1);
+    for (let i = 0; i < points.length; i++) await listeners.get('keydown')({ key: 's' });
+    assert.equal(view.currentStep, 2);
+    view.showStepper = false;
+    for (let i = 0; i < points.length; i++) await listeners.get('keydown')({ key: 's' });
+  } finally {
+    global.document = previousDocument;
+    console.log = previousLog;
+  }
+  const positions = (samples) => samples.map(({ point_x, point_y }) => [point_x, point_y]);
+  const expected = points.map(({ x, y }) => [x, y]);
+  assert.deepEqual(positions(view.circleIrisPoints), expected);
+  assert.deepEqual(positions(view.calibPredictionPoints), expected);
+  assert.equal(view.stepperStep, 4);
 });
 
 test('lists standalone and study calibrations without inventing metrics', async () => {
@@ -376,26 +499,90 @@ test('saves and restores the Firestore comparison without leaking the integratio
   const comparison = { selected_model: 'Ridge', models: [] };
   const serverTimestamp = {};
   const { store } = loadStore([], {
-    add: async (data) => { saved = data; },
+    add: async (data) => { saved = data; return { id: 'new-id' }; },
     router: { push: async () => {} },
     serverTimestamp,
   });
   const state = { ...store.state, integrationToken: 'secret' };
+  let source;
   await store.actions.saveCalib({
     state, rootState: { predict: { calibValidationResult: { model_comparison: comparison } } },
+    commit: (name, value) => { if (name === 'setSourceCalibration') source = value; },
     dispatch: async () => { throw new Error('dashboard reloads the list after navigation'); },
   });
   assert.equal(saved.modelComparison, comparison);
   assert.equal(saved.createdAt, serverTimestamp);
   assert.equal('integrationToken' in saved, false);
+  assert.equal('sourceCalibration' in saved, false);
+  assert.deepEqual(source, { id: 'new-id', source: 'standalone', studyId: null, userId: 'user-1' });
 
   let result;
+  let selectedSource;
   const pattern = [{ x: 10, y: 20, predictionX: [12], predictionY: [22] }];
   await store.actions.selectCalib({
-    commit: (name, value) => { if (name === 'setCalibValidationResult') result = value; },
+    commit: (name, value) => {
+      if (name === 'setCalibValidationResult') result = value;
+      if (name === 'setSourceCalibration') selectedSource = value;
+    },
     dispatch: () => { throw new Error('must use the saved comparison'); },
-  }, { pattern, modelComparison: comparison });
+  }, { pattern, modelComparison: comparison, ...source });
   assert.deepEqual(result, { model_comparison: comparison });
+  assert.deepEqual(selectedSource, source);
+  store.mutations.setCalibrationConfig(state, { sourceCalibration: selectedSource });
+  assert.deepEqual(state.sourceCalibration, source);
+  store.mutations.resetAll(state);
+  assert.equal(state.sourceCalibration, null);
+});
+
+test('recalibration updates the original standalone document without creating another', async () => {
+  let updated;
+  let updatedId;
+  const timestamp = {};
+  const { store } = loadStore([], {
+    add: () => { throw new Error('must not create a calibration'); },
+    doc: (id) => ({
+      update: async (data) => { updatedId = id; updated = data; },
+    }),
+    serverTimestamp: timestamp,
+  });
+  const state = {
+    ...store.state,
+    pattern: [{ x: 10, y: 20 }],
+    sourceCalibration: { id: 'original', source: 'standalone', userId: 'user-1', studyId: null },
+  };
+  await store.actions.saveCalib({ state, rootState: { predict: { calibValidationResult: null } } });
+  assert.equal(updatedId, 'original');
+  assert.deepEqual(updated.pattern, state.pattern);
+  assert.equal(updated.updatedAt, timestamp);
+  assert.equal(updated.modelComparison, null);
+  assert.equal('createdAt' in updated, false);
+  assert.equal('userId' in updated, false);
+  assert.equal('source' in updated, false);
+  assert.equal('studyId' in updated, false);
+  assert.equal('sourceCalibration' in updated, false);
+});
+
+test('saving never creates a copy when the original cannot be updated', async () => {
+  const { store } = loadStore([], {
+    add: () => { throw new Error('must not create a calibration'); },
+    doc: () => ({ update: async () => { throw new Error('permission denied'); } }),
+  });
+  const context = {
+    state: {
+      ...store.state,
+      sourceCalibration: { id: 'original', source: 'standalone', userId: 'user-1', studyId: null },
+    },
+    rootState: { predict: {} },
+  };
+  const previousError = console.error;
+  console.error = () => {};
+  try {
+    await assert.rejects(store.actions.saveCalib(context), /permission denied/);
+    context.state.sourceCalibration.userId = 'other-user';
+    await assert.rejects(store.actions.saveCalib(context), /own standalone/);
+  } finally {
+    console.error = previousError;
+  }
 });
 
 test('recalculates missing comparisons from saved standalone samples and dimensions', async () => {
@@ -466,8 +653,7 @@ test('keeps saved canvas points when only a model comparison is restored', () =>
   const viewModule = new Module(filename, module);
   viewModule.filename = filename;
   viewModule.paths = Module._nodeModulePaths(path.dirname(filename));
-  viewModule.require = (id) => id.startsWith('@/components/') || id === '@/services/postCalibrationSession' ||
-    id === '@/services/calibrationBoard' ? {} : require(id);
+  viewModule.require = (id) => id.startsWith('@/components/') || id.startsWith('@/services/') ? {} : require(id);
   viewModule._compile(compiled, filename);
   const methods = viewModule.exports.default.methods;
   const originalPattern = [{ x: 10, y: 20, predictionX: [12], predictionY: [22] }];
@@ -516,9 +702,11 @@ test('limits RUXAILAB post-calibration to sending the result while preserving st
     const vm = new Vue({
       data: () => ({
         modelComparison: { models: [] }, saveError: '', restoreError: '', sessionWarning: '', fromDashboard,
+        sourceCalibration: null,
         redirectingToRuxailab: redirecting, x: 0, y: 0, precision: 0,
         accuracy: 0, dialog: false, pointNumber: 0, predictionX: [],
         predictionY: [], configDialog: false, savingCalib, canvasReady,
+        recalibrating: false, recalibrationError: '',
         sentToRuxailab: false, activeCanvasModel: null, compareModel: null,
         boardView: { zoom: 1 }, referenceFrame: null,
       }),

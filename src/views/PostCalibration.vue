@@ -30,7 +30,7 @@
             </v-btn>
             <v-btn v-if="!redirectingToRuxailab && !fromDashboard && canvasReady"
                 class="save-calibration-button" color="primary" :loading="savingCalib" :disabled="savingCalib"
-                @click="saveCalib">Save calibration</v-btn>
+                @click="saveCalib">{{ sourceCalibration ? 'Update calibration' : 'Save calibration' }}</v-btn>
         </div>
 
         <div v-if="saveError || sessionWarning || (fromDashboard && !modelComparison)" class="post-alerts">
@@ -72,7 +72,9 @@
                 :dialog="dialog" :pointNumber="pointNumber" :predictionX="predictionX" :predictionY="predictionY"
                 @close="dialogCancel" @select="select" />
         </div>
-        <ConfigModal v-if="!redirectingToRuxailab" :configDialog="configDialog" :saving="savingCalib" :save-error="saveError"
+        <ConfigModal v-if="!redirectingToRuxailab" :configDialog="configDialog" :saving="savingCalib"
+            :recalibrating="recalibrating" :recalibration-error="recalibrationError" :save-error="saveError"
+            :updating="!!sourceCalibration"
             :integrated="redirectingToRuxailab" @close="configDialogCancel"
             @recalib="recalibrate" @save="saveCalib" />
         <ModelComparisonPanel
@@ -96,6 +98,7 @@ import ConfigModal from '@/components/calibration/ConfigModal.vue'
 import ModelComparisonPanel from '@/components/calibration/ModelComparisonPanel.vue'
 import firebase from 'firebase/app'
 import 'firebase/auth'
+import { isFullscreen, requestFullscreen } from '@/services/fullscreen'
 import {
     createPostCalibrationSessionId, readPostCalibrationSession, savePostCalibrationSession,
 } from '@/services/postCalibrationSession'
@@ -123,6 +126,8 @@ export default {
             predictionY: [],
             redirectingToRuxailab: this.$route.query.redirectingToRuxailab === 'true',
             savingCalib: false,
+            recalibrating: false,
+            recalibrationError: '',
             sentToRuxailab: false,
             saveError: '',
             restoreError: '',
@@ -181,6 +186,9 @@ export default {
         },
         fromDashboard() {
             return this.$store.state.calibration.fromDashboard
+        },
+        sourceCalibration() {
+            return this.$store.state.calibration.sourceCalibration
         },
         calibValidationResult() {
             return this.$store.state.predict.calibValidationResult
@@ -301,6 +309,9 @@ export default {
                 throw new Error('No matching calibration session')
             }
             const calibration = snapshot.calibration
+            if (!snapshot.integrated && !Object.prototype.hasOwnProperty.call(calibration, 'sourceCalibration')) {
+                calibration.sourceCalibration = { id: null }
+            }
             this.$store.commit('setCalibrationConfig', calibration)
             this.$store.commit('setCalibName', calibration.calibName)
             this.$store.commit('setStudyId', calibration.studyId)
@@ -434,8 +445,45 @@ export default {
             this.configDialog = true
         },
 
-        recalibrate() {
-            this.$router.back()
+        async recalibrate() {
+            if (this.recalibrating || this.savingCalib) return
+            this.recalibrationError = ''
+            if (this.fromDashboard || this.sourceCalibration) {
+                const source = this.sourceCalibration
+                if (!source?.id) {
+                    this.recalibrationError = 'Reopen this calibration from My Calibrations before recalibrating.'
+                    return
+                }
+                const user = firebase.auth().currentUser
+                if (source.source !== 'standalone' || source.studyId != null ||
+                    !user || user.isAnonymous || source.userId !== user.uid) {
+                    this.recalibrationError = 'Only your own standalone calibrations can be recalibrated here. Study calibrations cannot be updated.'
+                    return
+                }
+            }
+            const pointNumber = Number(this.$store.state.calibration.pointNumber)
+            if (!Number.isInteger(pointNumber) || pointNumber < 2 || pointNumber > 9) {
+                this.recalibrationError = 'This calibration does not have a supported point count (2–9). Start a new calibration from My Calibrations.'
+                return
+            }
+            this.recalibrating = true
+            try {
+                if (!isFullscreen()) await requestFullscreen()
+                if (!isFullscreen()) throw new Error('Fullscreen was not entered')
+            } catch (error) {
+                console.error('Could not enter fullscreen:', error)
+                this.recalibrationError = 'Could not enter fullscreen. Please allow fullscreen and try again.'
+                this.recalibrating = false
+                return
+            }
+            try {
+                await this.$router.push('/calibration/record')
+            } catch (error) {
+                console.error('Could not start recalibration:', error)
+                this.recalibrationError = 'Could not start recalibration. Please try again.'
+            } finally {
+                this.recalibrating = false
+            }
         },
 
         async sendCalibToRuxailab() {
@@ -649,8 +697,12 @@ export default {
         },
         async saveCalib() {
             if (this.savingCalib || this.fromDashboard || this.redirectingToRuxailab) return
-            this.savingCalib = true
             this.saveError = ''
+            if (this.sourceCalibration && !this.sourceCalibration.id) {
+                this.saveError = 'This older session cannot be saved safely. Reopen the original calibration from My Calibrations or start a new calibration.'
+                return
+            }
+            this.savingCalib = true
             try {
                 await this.$store.dispatch('saveCalib')
             } catch (error) {
