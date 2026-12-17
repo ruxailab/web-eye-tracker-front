@@ -17,12 +17,12 @@
             </div>
             <v-spacer />
             <v-btn v-if="redirectingToRuxailab" @click="sendCalibToRuxailab" color="success"
-                :loading="savingCalib" :disabled="savingCalib || sentToRuxailab">Send this calib to
-                Ruxailab</v-btn>
-            <v-btn icon aria-label="Calibration settings" title="Calibration settings" @click="callConfigModal">
+                :loading="savingCalib" :disabled="savingCalib || sentToRuxailab">Send calibration and return to
+                RUXAILAB</v-btn>
+            <v-btn v-if="!redirectingToRuxailab" icon aria-label="Calibration settings" title="Calibration settings" @click="callConfigModal">
                 <v-icon>mdi-cog</v-icon>
             </v-btn>
-            <v-btn v-if="$route.query.redirectingToRuxailab !== 'true'" class="back-to-calibrations" color="primary" outlined to="/dashboard">
+            <v-btn v-if="!redirectingToRuxailab" class="back-to-calibrations" color="primary" outlined to="/dashboard">
                 <v-icon left>mdi-arrow-left</v-icon>
                 My Calibrations
             </v-btn>
@@ -37,7 +37,7 @@
         </div>
 
         <div class="calibration-board">
-            <div class="board-toolbar">
+            <div v-if="!redirectingToRuxailab" class="board-toolbar">
                 <span>Drag to pan · Scroll to zoom</span>
                 <v-spacer />
                 <v-btn icon small aria-label="Zoom out" title="Zoom out" @click="zoomAtCenter(1 / 1.25)">
@@ -53,22 +53,25 @@
                 Original screen dimensions are unavailable; only recorded points are shown.
             </div>
             <canvas ref="calibrationCanvas" class="calibration-canvas"
-                aria-label="Calibration board: drag to pan, scroll to zoom, and click a calibration point for details"
-                @pointerdown="startPan" @pointermove="movePan" @pointerup="endPan"
-                @pointercancel="cancelPan" @lostpointercapture="cancelPan"
-                @wheel.prevent="zoomWithWheel" />
+                :class="{ 'calibration-canvas-readonly': redirectingToRuxailab }"
+                :aria-label="redirectingToRuxailab ? 'Calibration board' :
+                    'Calibration board: drag to pan, scroll to zoom, and click a calibration point for details'"
+                v-on="redirectingToRuxailab ? {} : {
+                    pointerdown: startPan, pointermove: movePan, pointerup: endPan,
+                    pointercancel: cancelPan, lostpointercapture: cancelPan, wheel: zoomWithWheel
+                }" />
         </div>
 
-        <div>
+        <div v-if="!redirectingToRuxailab">
             <PointModal :x="Number(x)" :y="Number(y)" :precision="Number(precision)" :accuracy="Number(accuracy)"
                 :dialog="dialog" :pointNumber="pointNumber" :predictionX="predictionX" :predictionY="predictionY"
                 @close="dialogCancel" @select="select" />
         </div>
-        <ConfigModal :configDialog="configDialog" :saving="savingCalib" :save-error="saveError"
+        <ConfigModal v-if="!redirectingToRuxailab" :configDialog="configDialog" :saving="savingCalib" :save-error="saveError"
             :integrated="redirectingToRuxailab" @close="configDialogCancel"
             @recalib="recalibrate" @save="saveCalib" />
         <ModelComparisonPanel
-            v-if="modelComparison"
+            v-if="modelComparison && !redirectingToRuxailab"
             :comparison="modelComparison"
             :active-canvas-model="activeCanvasModel"
             :compare-model="compareModel"
@@ -113,7 +116,7 @@ export default {
             pointNumber: 0,
             predictionX: [],
             predictionY: [],
-            redirectingToRuxailab: false,
+            redirectingToRuxailab: this.$route.query.redirectingToRuxailab === 'true',
             savingCalib: false,
             sentToRuxailab: false,
             saveError: '',
@@ -509,6 +512,7 @@ export default {
         },
 
         zoomWithWheel(event) {
+            event.preventDefault()
             const rect = event.currentTarget.getBoundingClientRect()
             this.zoomBoard(event.clientX - rect.left, event.clientY - rect.top,
                 Math.exp(-event.deltaY * 0.0015))
@@ -817,6 +821,12 @@ export default {
 
 .calibration-canvas:active {
     cursor: grabbing;
+}
+
+.calibration-canvas-readonly,
+.calibration-canvas-readonly:active {
+    cursor: default;
+    touch-action: auto;
 }
 
 .post-alerts .v-alert {

@@ -212,6 +212,24 @@ test('restores integration authorization and remembers successful submission', a
   }), /matching calibration session/);
 });
 
+test('initializes integrated mode before rendering and preserves standalone wheel zoom', () => {
+  const component = loadView({ current: null });
+  assert.equal(component.data.call({ $route: { query: { redirectingToRuxailab: 'true' } } }).redirectingToRuxailab, true);
+  assert.equal(component.data.call({ $route: { query: {} } }).redirectingToRuxailab, false);
+
+  let prevented = false;
+  let zoom;
+  component.methods.zoomWithWheel.call({
+    zoomBoard: (x, y, factor) => { zoom = { x, y, factor }; },
+  }, {
+    preventDefault: () => { prevented = true; },
+    currentTarget: { getBoundingClientRect: () => ({ left: 10, top: 20 }) },
+    clientX: 40, clientY: 60, deltaY: 100,
+  });
+  assert.equal(prevented, true);
+  assert.deepEqual(zoom, { x: 30, y: 40, factor: Math.exp(-0.15) });
+});
+
 test('router restores an integrated session before requiring standalone login', async () => {
   global.sessionStorage = memoryStorage();
   session.savePostCalibrationSession(sessionId, {

@@ -195,7 +195,8 @@ Payload includes (inside FormData):
 - `k` (calibration factor)
 - calibration model name
 
-When the user chooses to send the result to RUXAILAB, the request also carries
+In the RUXAILAB flow, the post-calibration board is read-only and the only
+action sends the result back to RUXAILAB. The request also carries
 the temporary authorization in its `Authorization` header.
 
 ---

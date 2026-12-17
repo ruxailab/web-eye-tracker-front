@@ -427,24 +427,22 @@ test('keeps saved canvas points when only a model comparison is restored', () =>
   assert.match(component.template.content, /fromDashboard && !modelComparison/);
 });
 
-test('offers a direct return to calibrations only outside the RUXAILAB flow', () => {
+test('limits RUXAILAB post-calibration to sending the result while preserving standalone controls', () => {
   const Vue = require('vue');
   const filename = path.resolve(__dirname, '../src/views/PostCalibration.vue');
   const { template } = require('vue-template-compiler').parseComponent(fs.readFileSync(filename, 'utf8'));
   const compiled = require('vue-template-compiler').compileToFunctions(template.content);
-  const findButton = (node) => {
-    if (!node) return null;
-    if (node.data?.staticClass === 'back-to-calibrations') return node;
-    for (const child of node.children || []) {
-      const found = findButton(child);
-      if (found) return found;
-    }
-    return null;
+  const findAll = (node, predicate) => {
+    if (!node) return [];
+    return [
+      ...(predicate(node) ? [node] : []),
+      ...(node.children || []).flatMap((child) => findAll(child, predicate)),
+    ];
   };
   const render = (redirecting) => {
     const vm = new Vue({
       data: () => ({
-        modelComparison: null, saveError: '', restoreError: '', sessionWarning: '', fromDashboard: false,
+        modelComparison: { models: [] }, saveError: '', restoreError: '', sessionWarning: '', fromDashboard: false,
         redirectingToRuxailab: redirecting, x: 0, y: 0, precision: 0,
         accuracy: 0, dialog: false, pointNumber: 0, predictionX: [],
         predictionY: [], configDialog: false, savingCalib: false,
@@ -455,16 +453,38 @@ test('offers a direct return to calibrations only outside the RUXAILAB flow', ()
         'handleCanvasClick', 'dialogCancel', 'select', 'configDialogCancel',
         'recalibrate', 'saveCalib', 'callConfigModal', 'sendCalibToRuxailab',
         'startPan', 'movePan', 'endPan', 'cancelPan', 'zoomWithWheel', 'fitBoard',
+        'handleChangeCanvasModel', 'handleChangeCompareModel', 'handleChangeSplit', 'handleResetToSelected',
       ].map((name) => [name, () => {}])),
       beforeCreate() { this.$route = { query: { redirectingToRuxailab: String(redirecting) } }; },
       render: compiled.render,
       staticRenderFns: compiled.staticRenderFns,
     });
-    return findButton(vm._render());
+    return vm._render();
   };
-  assert.equal(render(false).data.attrs.to, '/dashboard');
-  assert.ok('outlined' in render(false).data.attrs);
-  assert.equal(render(true), null);
+  const standalone = render(false);
+  const integrated = render(true);
+  const byTag = (tag) => (node) => node.tag?.toLowerCase() === tag;
+  const byClass = (name) => (node) => node.data?.staticClass === name;
+  const standaloneReturn = findAll(standalone, byClass('back-to-calibrations'))[0];
+  assert.equal(standaloneReturn.data.attrs.to, '/dashboard');
+  assert.ok('outlined' in standaloneReturn.data.attrs);
+  assert.equal(findAll(integrated, byClass('back-to-calibrations')).length, 0);
+
+  const integratedButtons = findAll(integrated, byTag('v-btn'));
+  assert.equal(integratedButtons.length, 1);
+  assert.match(integratedButtons[0].children[0].text, /Send calibration and return to\s+RUXAILAB/);
+  assert.ok(integratedButtons[0].data.on.click);
+  for (const tag of ['pointmodal', 'configmodal', 'modelcomparisonpanel']) {
+    assert.equal(findAll(integrated, byTag(tag)).length, 0, tag);
+    assert.equal(findAll(standalone, byTag(tag)).length, 1, tag);
+  }
+  assert.equal(findAll(integrated, byClass('board-toolbar')).length, 0);
+  assert.equal(findAll(standalone, byClass('board-toolbar')).length, 1);
+  const integratedCanvas = findAll(integrated, byTag('canvas'))[0];
+  const standaloneCanvas = findAll(standalone, byTag('canvas'))[0];
+  assert.deepEqual(integratedCanvas.data.on || {}, {});
+  assert.ok(standaloneCanvas.data.on.pointerdown);
+  assert.ok(standaloneCanvas.data.on.wheel);
 });
 
 test('marks saved, recalculable and incomplete records in the table', () => {
