@@ -263,7 +263,8 @@ the rectangle may not exactly represent the calibration area. Points discarded
 by the backend before saving cannot be displayed.
 The settings menu adjusts the prediction distance threshold, offers a return
 to the previous screen to recalibrate all configured points, and provides the
-standalone save action. Selecting points highlights them on the board; it does
+standalone save action. Unsaved standalone results can also be saved from the
+button beside My Calibrations. Selecting points highlights them on the board; it does
 not limit the points collected during recalibration. Recalibrating only
 selected points is not currently available.
 Point details show mean target error and the mean X/Y standard deviation in

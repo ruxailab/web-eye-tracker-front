@@ -251,7 +251,6 @@ export default {
         const calibrationsCollection = db.collection("calibrations");
         await calibrationsCollection.add(calibrationData);
         console.log("Data successfully saved to calibrations collection!");
-        await context.dispatch("getAllCalibs");
       } catch (error) {
         console.error("Error saving data to calibrations collection:", error);
         throw error;

@@ -40,6 +40,7 @@
 
                 <v-divider class="my-3" />
                 <div class="text-subtitle-1 font-weight-medium">Save results</div>
+                <v-alert v-if="saveError" type="error" dense>{{ saveError }}</v-alert>
                 <p v-if="fromDashboard" class="mt-1 mb-0">
                     This calibration is already saved in My Calibrations.
                 </p>
@@ -49,7 +50,6 @@
                         Saving to My Calibrations requires a signed-in Eye Lab account.
                     </p>
                     <p v-else class="mt-1 mb-2">Save this calibration to My Calibrations.</p>
-                    <v-alert v-if="saveError" type="error" dense>{{ saveError }}</v-alert>
                     <v-btn class="save-calibration-button text-none" color="primary" :disabled="saving"
                         :loading="saving" @click="save">Save calibration</v-btn>
                 </template>

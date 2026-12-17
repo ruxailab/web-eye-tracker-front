@@ -71,6 +71,7 @@ function makeStore(calibration = {}) {
     if (name === 'setCalibrationPattern') store.state.calibration.runtime.usedPattern = value;
     if (name === 'setCalibValidationResult') store.state.predict.calibValidationResult = value;
     if (name === 'setIntegrationToken') store.state.calibration.integrationToken = value;
+    if (name === 'setFromDashboard') store.state.calibration.fromDashboard = value;
   };
   return store;
 }
@@ -118,6 +119,77 @@ test('restores saved and unsaved standalone data only for the same signed-in use
   }), /matching calibration session/);
   session.clearPostCalibrationSession();
   assert.equal(session.readPostCalibrationSession(sessionId), null);
+});
+
+test('saving standalone results prevents duplicates and retains saved status if navigation fails', async () => {
+  global.sessionStorage = memoryStorage();
+  const methods = loadView({ current: { uid: 'user-1', isAnonymous: false } }).methods;
+  const store = makeStore(calibration());
+  let resolveSave;
+  let calls = 0;
+  store.dispatch = () => {
+    calls++;
+    return new Promise((resolve) => { resolveSave = resolve; });
+  };
+  const view = {
+    $store: store, redirectingToRuxailab: false, savingCalib: false, sessionId,
+    calibValidationResult: null, sentToRuxailab: false, saveError: '',
+    get fromDashboard() { return this.$store.state.calibration.fromDashboard; },
+    $router: { push: async () => { throw new Error('navigation failed'); } },
+  };
+  view.persistSession = methods.persistSession.bind(view);
+  const previousError = console.error;
+  console.error = () => {};
+  try {
+    const saving = methods.saveCalib.call(view);
+    await methods.saveCalib.call(view);
+    assert.equal(calls, 1);
+    resolveSave();
+    await saving;
+  } finally {
+    console.error = previousError;
+  }
+  assert.equal(view.fromDashboard, true);
+  assert.equal(view.savingCalib, false);
+  assert.match(view.saveError, /Calibration saved/);
+  assert.equal(session.readPostCalibrationSession(sessionId).calibration.fromDashboard, true);
+  await methods.saveCalib.call(view);
+  assert.equal(calls, 1);
+});
+
+test('a failed standalone save remains retryable and reports the error', async () => {
+  const methods = loadView({ current: { uid: 'user-1', isAnonymous: false } }).methods;
+  const view = {
+    savingCalib: false, fromDashboard: false, redirectingToRuxailab: false, saveError: '',
+    $store: { dispatch: async () => { throw new Error('save failed'); } },
+  };
+  const previousError = console.error;
+  console.error = () => {};
+  try {
+    await methods.saveCalib.call(view);
+  } finally {
+    console.error = previousError;
+  }
+  assert.equal(view.savingCalib, false);
+  assert.match(view.saveError, /Could not save calibration/);
+  assert.equal(view.fromDashboard, false);
+});
+
+test('a successful standalone save opens My Calibrations', async () => {
+  const methods = loadView({ current: { uid: 'user-1', isAnonymous: false } }).methods;
+  const store = makeStore(calibration());
+  let destination;
+  store.dispatch = async (action) => assert.equal(action, 'saveCalib');
+  const view = {
+    $store: store, redirectingToRuxailab: false, savingCalib: false,
+    get fromDashboard() { return this.$store.state.calibration.fromDashboard; },
+    persistSession: () => true,
+    $router: { push: async (path) => { destination = path; } },
+  };
+  await methods.saveCalib.call(view);
+  assert.equal(destination, '/dashboard');
+  assert.equal(view.fromDashboard, true);
+  assert.equal(view.savingCalib, false);
 });
 
 test('opens, refreshes and restores the correct calibration for each URL', async () => {
@@ -370,7 +442,7 @@ test('settings distinguish all-point recalibration from unavailable selected-poi
       assert.ok(text(rendered).includes('Recalibrating only selected points is not available yet'));
       assert.equal(Boolean(save), !fromDashboard);
       if (save) assert.equal(save.data.attrs.disabled, saving);
-      assert.equal(text(rendered).includes('Save failed'), !fromDashboard);
+      assert.ok(text(rendered).includes('Save failed'));
       if (!saving) {
         let recalibrated = false;
         vm.$on('recalib', () => { recalibrated = true; });

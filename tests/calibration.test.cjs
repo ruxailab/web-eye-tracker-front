@@ -383,7 +383,7 @@ test('saves and restores the Firestore comparison without leaking the integratio
   const state = { ...store.state, integrationToken: 'secret' };
   await store.actions.saveCalib({
     state, rootState: { predict: { calibValidationResult: { model_comparison: comparison } } },
-    dispatch: async () => {},
+    dispatch: async () => { throw new Error('dashboard reloads the list after navigation'); },
   });
   assert.equal(saved.modelComparison, comparison);
   assert.equal(saved.createdAt, serverTimestamp);
@@ -512,13 +512,13 @@ test('limits RUXAILAB post-calibration to sending the result while preserving st
       ...(node.children || []).flatMap((child) => findAll(child, predicate)),
     ];
   };
-  const render = (redirecting) => {
+  const render = (redirecting, fromDashboard = false, savingCalib = false, canvasReady = true) => {
     const vm = new Vue({
       data: () => ({
-        modelComparison: { models: [] }, saveError: '', restoreError: '', sessionWarning: '', fromDashboard: false,
+        modelComparison: { models: [] }, saveError: '', restoreError: '', sessionWarning: '', fromDashboard,
         redirectingToRuxailab: redirecting, x: 0, y: 0, precision: 0,
         accuracy: 0, dialog: false, pointNumber: 0, predictionX: [],
-        predictionY: [], configDialog: false, savingCalib: false,
+        predictionY: [], configDialog: false, savingCalib, canvasReady,
         sentToRuxailab: false, activeCanvasModel: null, compareModel: null,
         boardView: { zoom: 1 }, referenceFrame: null,
       }),
@@ -542,6 +542,16 @@ test('limits RUXAILAB post-calibration to sending the result while preserving st
   assert.equal(standaloneReturn.data.attrs.to, '/dashboard');
   assert.ok('outlined' in standaloneReturn.data.attrs);
   assert.equal(findAll(integrated, byClass('back-to-calibrations')).length, 0);
+  const standaloneSave = findAll(standalone, byClass('save-calibration-button'))[0];
+  assert.ok(standaloneSave.data.on.click);
+  const header = findAll(standalone, byClass('post-header'))[0].children.filter((child) => child.tag);
+  assert.equal(header.indexOf(standaloneSave), header.indexOf(standaloneReturn) + 1);
+  assert.equal(findAll(integrated, byClass('save-calibration-button')).length, 0);
+  assert.equal(findAll(render(false, true), byClass('save-calibration-button')).length, 0);
+  assert.equal(findAll(render(false, false, false, false), byClass('save-calibration-button')).length, 0);
+  const saving = render(false, false, true);
+  assert.equal(findAll(saving, byClass('save-calibration-button'))[0].data.attrs.disabled, true);
+  assert.equal(findAll(saving, byClass('back-to-calibrations'))[0].data.attrs.disabled, true);
 
   const integratedButtons = findAll(integrated, byTag('v-btn'));
   assert.equal(integratedButtons.length, 1);

@@ -19,13 +19,18 @@
             <v-btn v-if="redirectingToRuxailab" @click="sendCalibToRuxailab" color="success"
                 :loading="savingCalib" :disabled="savingCalib || sentToRuxailab">Send calibration and return to
                 RUXAILAB</v-btn>
-            <v-btn v-if="!redirectingToRuxailab" icon aria-label="Calibration settings" title="Calibration settings" @click="callConfigModal">
+            <v-btn v-if="!redirectingToRuxailab" icon aria-label="Calibration settings" title="Calibration settings"
+                :disabled="savingCalib" @click="callConfigModal">
                 <v-icon>mdi-cog</v-icon>
             </v-btn>
-            <v-btn v-if="!redirectingToRuxailab" class="back-to-calibrations" color="primary" outlined to="/dashboard">
+            <v-btn v-if="!redirectingToRuxailab" class="back-to-calibrations" color="primary" outlined
+                :disabled="savingCalib" to="/dashboard">
                 <v-icon left>mdi-arrow-left</v-icon>
                 My Calibrations
             </v-btn>
+            <v-btn v-if="!redirectingToRuxailab && !fromDashboard && canvasReady"
+                class="save-calibration-button" color="primary" :loading="savingCalib" :disabled="savingCalib"
+                @click="saveCalib">Save calibration</v-btn>
         </div>
 
         <div v-if="saveError || sessionWarning || (fromDashboard && !modelComparison)" class="post-alerts">
@@ -643,14 +648,24 @@ export default {
             }
         },
         async saveCalib() {
+            if (this.savingCalib || this.fromDashboard || this.redirectingToRuxailab) return
             this.savingCalib = true
             this.saveError = ''
             try {
                 await this.$store.dispatch('saveCalib')
-                this.$router.push('/dashboard')
             } catch (error) {
                 console.error('Could not save calibration:', error)
                 this.saveError = 'Could not save calibration. Please try again.'
+                this.savingCalib = false
+                return
+            }
+            this.$store.commit('setFromDashboard', true)
+            this.persistSession()
+            try {
+                await this.$router.push('/dashboard')
+            } catch (error) {
+                console.error('Could not open My Calibrations:', error)
+                this.saveError = 'Calibration saved, but My Calibrations could not be opened.'
             } finally {
                 this.savingCalib = false
             }
