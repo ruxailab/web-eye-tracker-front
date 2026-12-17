@@ -230,7 +230,7 @@ test('router restores an integrated session before requiring standalone login', 
     '@/services/postCalibrationSession': session,
   };
   for (const name of [
-    'LandingPage.vue', 'Login', 'Dashboard', 'CalibrationCard', 'CameraConfiguration',
+    'Login', 'Dashboard', 'CalibrationCard', 'CameraConfiguration',
     'DoubleCalibrationRecord', 'PostCalibration', 'CalibrationConfig',
   ]) dependencies[`@/views/${name}`] = {};
   loadModule(filename, fs.readFileSync(filename, 'utf8'), dependencies);
@@ -240,6 +240,47 @@ test('router restores an integrated session before requiring standalone login', 
   }, {}, (value) => { destination = value; });
   assert.equal(destination, undefined);
   assert.equal(store.state.calibration.integrationToken, 'a'.repeat(64));
+});
+
+test('root redirects to dashboard or login based on authentication', async () => {
+  const filename = path.resolve(__dirname, '../src/router/index.js');
+  const dependencies = {
+    '@/store/index': makeStore(),
+    'firebase/auth': {},
+    '@/config/environment': { envConfig: {} },
+    '@/services/postCalibrationSession': session,
+  };
+  for (const name of [
+    'Login', 'Dashboard', 'CalibrationCard', 'CameraConfiguration',
+    'DoubleCalibrationRecord', 'PostCalibration', 'CalibrationConfig',
+  ]) dependencies[`@/views/${name}`] = {};
+
+  for (const [user, expectedPath] of [
+    [{ isAnonymous: false }, '/dashboard'],
+    [null, '/login'],
+    [{ isAnonymous: true }, '/login'],
+  ]) {
+    dependencies['firebase/app'] = {
+      auth: () => ({
+        onAuthStateChanged(callback) {
+          queueMicrotask(() => callback(user));
+          return () => {};
+        },
+      }),
+    };
+    const router = loadModule(filename, fs.readFileSync(filename, 'utf8'), dependencies).default;
+    await new Promise((resolve, reject) => {
+      router.afterEach(resolve);
+      router.push('/').catch((error) => {
+        const { isNavigationFailure, NavigationFailureType } = require('vue-router');
+        if (!isNavigationFailure(error, NavigationFailureType.redirected)) reject(error);
+      });
+    });
+    assert.equal(router.currentRoute.path, expectedPath);
+    if (expectedPath === '/login') {
+      assert.equal(router.currentRoute.query.redirect, '/dashboard');
+    }
+  }
 });
 
 test('reports storage failure and never restores an older snapshot as a new calibration', () => {

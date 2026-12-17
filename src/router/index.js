@@ -5,7 +5,6 @@ import firebase from 'firebase/app'
 import 'firebase/auth'
 import { envConfig } from '@/config/environment'
 import { readPostCalibrationSession } from '@/services/postCalibrationSession'
-import LandingPage from '@/views/LandingPage.vue'
 import Login from '@/views/Login'
 import Dashboard from '@/views/Dashboard'
 import Calibration from '@/views/CalibrationCard'
@@ -19,8 +18,7 @@ Vue.use(VueRouter)
 const routes = [
   {
     path: '/',
-    name: 'LandingPage',
-    component: LandingPage,
+    redirect: '/dashboard',
   },
   {
     path: '/login',
@@ -111,7 +109,7 @@ function receiveIntegrationToken() {
 }
 
 router.beforeEach(async (to, from, next) => {
-  if (to.path === '/' || to.path === '/login') return next()
+  if (to.path === '/login') return next()
   if (to.path === '/postCalibration' && to.query.redirectingToRuxailab === 'true' &&
       (to.query.session || !store.state.calibration.integrationToken)) {
     try {

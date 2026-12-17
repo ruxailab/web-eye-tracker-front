@@ -1,18 +1,19 @@
 <template>
   <v-app-bar dark dense>
-    <div @click="$router.push('/')" style="cursor:pointer">
-      <v-app-bar-title>Eye Lab</v-app-bar-title>
-    </div>
+    <router-link to="/" class="toolbar-title">
+      <v-app-bar-title>Eye Lab - Calibration Tool</v-app-bar-title>
+    </router-link>
     <v-spacer />
-    <v-btn text dark to="/" v-if="$route.name != 'Dashboard'" class="toolbar-action">
-      Home
-    </v-btn>
     <span v-if="user && !user.isAnonymous && user.email" class="user-identity"
       :title="`Signed in as ${user.email}`" :aria-label="`Signed in as ${user.email}`">
       <span class="user-label" aria-hidden="true">Signed in as:</span>
       <v-icon class="user-icon" small aria-hidden="true">mdi-account-circle-outline</v-icon>
       <span class="user-email" aria-hidden="true">{{ user.email }}</span>
     </span>
+    <v-btn v-if="$route.name !== 'Dashboard' && user && !user.isAnonymous"
+      text dark to="/dashboard" class="toolbar-action">
+      Dashboard
+    </v-btn>
     <v-btn v-if="user && !user.isAnonymous" text dark class="toolbar-action" @click="logout">Logout</v-btn>
     <v-alert v-if="error" type="error" dense>{{ error }}</v-alert>
   </v-app-bar>
@@ -52,6 +53,15 @@ export default {
 </script>
 
 <style scoped>
+.toolbar-title {
+  color: inherit;
+  min-width: 0;
+  overflow: hidden;
+  text-decoration: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .user-identity {
   display: flex;
   align-items: center;

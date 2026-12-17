@@ -72,3 +72,26 @@ test('toolbar follows authentication changes and displays only identified users'
   vm.$destroy();
   assert.equal(unsubscribed(), true);
 });
+
+test('dashboard button is available only to signed-in users outside the dashboard', () => {
+  const { vm, notify } = createToolbar();
+  const dashboardButton = () => vm._render().children.find((child) =>
+    child.tag === 'v-btn' && child.children?.some((text) => text.text?.trim() === 'Dashboard'));
+
+  vm.$route.name = 'calibration';
+  assert.equal(dashboardButton(), undefined);
+  notify({ isAnonymous: true });
+  assert.equal(dashboardButton(), undefined);
+  notify({ isAnonymous: false });
+  assert.equal(dashboardButton().data.attrs.to, '/dashboard');
+  const children = vm._render().children.filter((child) => child.tag);
+  const dashboardIndex = children.indexOf(children.find((child) =>
+    child.tag === 'v-btn' && child.data.attrs.to === '/dashboard'));
+  assert.equal(children[dashboardIndex + 1].children[0].text.trim(), 'Logout');
+  vm.$route.name = 'Dashboard';
+  assert.equal(dashboardButton(), undefined);
+  notify(null);
+  vm.$route.name = 'Login';
+  assert.equal(dashboardButton(), undefined);
+  vm.$destroy();
+});

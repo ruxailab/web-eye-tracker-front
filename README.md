@@ -38,6 +38,9 @@ npm install
 npm run serve:development
 ```
 
+The root URL opens the dashboard for signed-in users and redirects other users
+to sign in.
+
 ### **3. Build**
 - Build with development env vars:
 ```bash
