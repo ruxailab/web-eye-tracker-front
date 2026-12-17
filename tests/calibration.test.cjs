@@ -75,6 +75,79 @@ function loadTable() {
   return { table: tableModule.exports.default, component };
 }
 
+test('finishing calibration preserves zero and marks absent point metrics unavailable', async () => {
+  const { store } = loadStore([]);
+  const usedPattern = [{ x: 1, y: 1 }, { x: 2, y: 2 }, { x: 3, y: 3 }];
+  const state = {
+    runtime: { usedPattern, circleIrisPoints: [], calibPredictionPoints: [] },
+    fromDashboard: false,
+  };
+  const previousWindow = global.window;
+  global.window = { screen: { height: 100, width: 100 } };
+  try {
+    await store.actions.finishCalibration({
+      state,
+      dispatch: async () => ({
+        '1': { '1': { Accuracy: 0, PrecisionSD: 0 } },
+        '2': { '2': { Accuracy: null } },
+      }),
+    });
+  } finally {
+    global.window = previousWindow;
+  }
+  assert.equal(usedPattern[0].accuracy, '0.00');
+  assert.equal(usedPattern[0].precision, '0.00');
+  assert.equal(usedPattern[1].accuracy, null);
+  assert.equal(usedPattern[1].precision, null);
+  assert.equal(usedPattern[2].accuracy, null);
+  assert.equal(usedPattern[2].precision, null);
+});
+
+test('recorded calibration preserves zero and missing point metrics', async () => {
+  const filename = path.resolve(__dirname, '../src/views/DoubleCalibrationRecord.vue');
+  const source = require('vue-template-compiler').parseComponent(fs.readFileSync(filename, 'utf8')).script.content;
+  const compiled = babel.transformSync(source, {
+    filename, configFile: false, babelrc: false,
+    plugins: ['@babel/plugin-transform-modules-commonjs'],
+  }).code;
+  const loaded = new Module(filename, module);
+  loaded.filename = filename;
+  loaded.paths = Module._nodeModulePaths(path.dirname(filename));
+  loaded.require = (id) => {
+    if (id === '../config/environment') return { envConfig: {} };
+    if (id === '@tensorflow-models/face-landmarks-detection' || id === '@tensorflow/tfjs-backend-webgl') return {};
+    return require(id);
+  };
+  loaded._compile(compiled, filename);
+  const usedPattern = [{ x: 1, y: 1 }, { x: 2, y: 2 }, { x: 3, y: 3 }];
+  const view = {
+    usedPattern, circleIrisPoints: [], calibPredictionPoints: [],
+    $store: {
+      state: { calibration: {} },
+      commit() {},
+      dispatch: async (name) => name === 'sendData' ? {
+        '1': { '1': { Accuracy: 0, PrecisionSD: 0 } },
+        '2': { '2': { Accuracy: null } },
+      } : undefined,
+    },
+    stopRecord: async () => {},
+    $router: { push() {} },
+  };
+  const previousWindow = global.window;
+  global.window = { innerHeight: 100, innerWidth: 100 };
+  try {
+    await loaded.exports.default.methods.endCalib.call(view);
+  } finally {
+    global.window = previousWindow;
+  }
+  assert.equal(usedPattern[0].accuracy, '0.00');
+  assert.equal(usedPattern[0].precision, '0.00');
+  assert.equal(usedPattern[1].accuracy, null);
+  assert.equal(usedPattern[1].precision, null);
+  assert.equal(usedPattern[2].accuracy, null);
+  assert.equal(usedPattern[2].precision, null);
+});
+
 test('lists standalone and study calibrations without inventing metrics', async () => {
   const documents = [
     { id: 'standalone', data: () => ({

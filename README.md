@@ -266,6 +266,9 @@ to the previous screen to recalibrate all configured points, and provides the
 standalone save action. Selecting points highlights them on the board; it does
 not limit the points collected during recalibration. Recalibrating only
 selected points is not currently available.
+Point details show mean target error and the mean X/Y standard deviation in
+pixels without assigning quality ratings. Missing metrics are unavailable, and
+the prediction plot uses the same scale on both axes.
 
 The post-calibration screen keeps its current data in the browser's
 `sessionStorage` so it can recover after a refresh, including before saving.

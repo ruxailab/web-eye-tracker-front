@@ -63,7 +63,7 @@
         </div>
 
         <div v-if="!redirectingToRuxailab">
-            <PointModal :x="Number(x)" :y="Number(y)" :precision="Number(precision)" :accuracy="Number(accuracy)"
+            <PointModal :x="Number(x)" :y="Number(y)" :precision="precision" :accuracy="accuracy"
                 :dialog="dialog" :pointNumber="pointNumber" :predictionX="predictionX" :predictionY="predictionY"
                 @close="dialogCancel" @select="select" />
         </div>
@@ -109,8 +109,8 @@ export default {
         return {
             x: 0,
             y: 0,
-            precision: 0,
-            accuracy: 0,
+            precision: null,
+            accuracy: null,
             dialog: false,
             configDialog: false,
             pointNumber: 0,

@@ -11,62 +11,54 @@
             <v-divider></v-divider>
             <v-card-text class="modal-content">
                 <v-container>
-                    <!-- Basic Info -->
-                    <v-row>
-                        <v-col cols="6" class="font-weight-bold">Position (x, y):</v-col>
-                        <v-col cols="6" class="text-right">({{ x }}, {{ y }})</v-col>
-                    </v-row>
-                    
-                    <!-- Accuracy with color indicator -->
-                    <v-row>
-                        <v-col cols="6" class="font-weight-bold">Accuracy:</v-col>
-                        <v-col cols="6" class="text-right d-flex justify-end align-center">
-                            {{ accuracyDisplay }} px
-                            <v-icon :color="accuracyColor" small class="ml-2">mdi-circle</v-icon>
-                        </v-col>
-                    </v-row>
-                    
-                    <!-- Precision with color indicator -->
-                    <v-row>
-                        <v-col cols="6" class="font-weight-bold">Precision (SD):</v-col>
-                        <v-col cols="6" class="text-right d-flex justify-end align-center">
-                            {{ precisionDisplay }} px
-                            <v-icon :color="precisionColor" small class="ml-2">mdi-circle</v-icon>
-                        </v-col>
-                    </v-row>
+                    <dl class="point-metrics">
+                        <div class="point-metric">
+                            <dt>Position (x, y) in px:</dt>
+                            <dd>({{ x }}, {{ y }})</dd>
+                        </div>
+                        <div class="point-metric">
+                            <dt>Mean error:</dt>
+                            <dd>{{ accuracyDisplay }}</dd>
+                            <dd class="metric-description text-caption">Average distance from predictions to the target. Lower is better.</dd>
+                        </div>
+                        <div class="point-metric">
+                            <dt>Spread (SD):</dt>
+                            <dd>{{ precisionDisplay }}</dd>
+                            <dd class="metric-description text-caption">Average standard deviation across X and Y. Lower means more consistent predictions.</dd>
+                        </div>
+                    </dl>
 
                     <v-divider class="my-2"></v-divider>
 
-                    <!-- Sample Statistics -->
-                    <v-row v-if="hasPredictionData">
-                        <v-col cols="6" class="font-weight-bold">Total Samples:</v-col>
-                        <v-col cols="6" class="text-right">{{ totalSamples }}</v-col>
-                    </v-row>
-                    
-                    <v-row v-if="hasPredictionData">
-                        <v-col cols="12" class="font-weight-bold mb-1">Within Threshold:</v-col>
-                        <v-col cols="12">
-                            <div class="d-flex justify-space-between mb-1">
-                                <span>{{ samplesWithinThreshold }}/{{ totalSamples }} ({{ thresholdPercentage }}%)</span>
+                    <section v-if="hasPredictionData" class="sample-statistics" aria-labelledby="sample-statistics-heading">
+                        <h3 id="sample-statistics-heading" class="text-subtitle-2 mb-2">Sample Statistics</h3>
+                        <dl class="sample-statistics-list">
+                            <div class="sample-statistic">
+                                <dt>Total Samples:</dt>
+                                <dd>{{ totalSamples }}</dd>
                             </div>
-                            <v-progress-linear
-                                :value="parseFloat(thresholdPercentage)"
-                                :color="thresholdColor"
-                                height="8"
-                                rounded
-                            ></v-progress-linear>
-                        </v-col>
-                    </v-row>
-
-                    <v-row v-if="hasPredictionData">
-                        <v-col cols="6" class="font-weight-bold">Centroid Offset:</v-col>
-                        <v-col cols="6" class="text-right">{{ centroidDistance }} px</v-col>
-                    </v-row>
-                    
-                    <v-row v-if="hasPredictionData">
-                        <v-col cols="6" class="font-weight-bold">Distance Range:</v-col>
-                        <v-col cols="6" class="text-right">{{ minDistance }} - {{ maxDistance }} px</v-col>
-                    </v-row>
+                            <div class="sample-statistic">
+                                <dt>Within Threshold ({{ threshold }} px):</dt>
+                                <dd>{{ samplesWithinThreshold }}/{{ totalSamples }} ({{ thresholdPercentage }}%)</dd>
+                                <dd class="sample-progress">
+                                    <v-progress-linear
+                                        :value="parseFloat(thresholdPercentage)"
+                                        color="primary"
+                                        height="8"
+                                        rounded
+                                    ></v-progress-linear>
+                                </dd>
+                            </div>
+                            <div class="sample-statistic">
+                                <dt>Centroid Offset (within threshold):</dt>
+                                <dd>{{ centroidDistance }}</dd>
+                            </div>
+                            <div class="sample-statistic">
+                                <dt>Distance Range:</dt>
+                                <dd>{{ minDistance }} - {{ maxDistance }} px</dd>
+                            </div>
+                        </dl>
+                    </section>
 
                     <!-- Scatter Plot Visualization -->
                     <v-divider class="my-2" v-if="hasPredictionData"></v-divider>
@@ -76,14 +68,28 @@
                             <div class="scatter-container">
                                 <canvas ref="scatterCanvas" width="200" height="200"></canvas>
                             </div>
-                            <div class="legend mt-1">
-                                <span class="legend-item">
-                                    <v-icon x-small color="orange">mdi-circle</v-icon> <span class="text-caption">Within</span>
-                                </span>
-                                <span class="legend-item ml-2">
-                                    <v-icon x-small color="blue">mdi-circle</v-icon> <span class="text-caption">Outside</span>
-                                </span>
-                            </div>
+                            <ul class="legend mt-2">
+                                <li class="legend-item">
+                                    <v-icon x-small color="orange" aria-hidden="true">mdi-circle</v-icon>
+                                    <span><strong>Within:</strong> Predictions at or within the distance threshold.</span>
+                                </li>
+                                <li class="legend-item">
+                                    <v-icon x-small color="blue" aria-hidden="true">mdi-circle</v-icon>
+                                    <span><strong>Outside:</strong> Predictions beyond the distance threshold.</span>
+                                </li>
+                                <li class="legend-item">
+                                    <v-icon x-small color="green" aria-hidden="true">mdi-circle</v-icon>
+                                    <span><strong>Centroid:</strong> Mean position of predictions within the threshold, when available.</span>
+                                </li>
+                                <li class="legend-item">
+                                    <v-icon x-small color="black" aria-hidden="true">mdi-plus</v-icon>
+                                    <span><strong>Target:</strong> The calibration point the user was asked to look at.</span>
+                                </li>
+                                <li class="legend-item">
+                                    <span class="legend-threshold" aria-hidden="true"></span>
+                                    <span><strong>Dashed circle:</strong> The distance threshold around the target.</span>
+                                </li>
+                            </ul>
                         </v-col>
                     </v-row>
                 </v-container>
@@ -101,6 +107,12 @@
   
 
 <script>
+function formatMetric(value) {
+    if (value == null || (typeof value === 'string' && !value.trim())) return 'Unavailable'
+    const number = Number(value)
+    return Number.isFinite(number) && number >= 0 ? `${number.toFixed(2)} px` : 'Unavailable'
+}
+
 export default {
     props: {
         dialog: {
@@ -116,12 +128,12 @@ export default {
             default: 0
         },
         precision: {
-            type: Number,
-            default: 0
+            type: [Number, String],
+            default: null
         },
         accuracy: {
-            type: Number,
-            default: 0
+            type: [Number, String],
+            default: null
         },
         pointNumber: {
             type: Number,
@@ -153,20 +165,10 @@ export default {
             return this.predictionX.length
         },
         accuracyDisplay() {
-            return this.accuracy.toFixed(2)
+            return formatMetric(this.accuracy)
         },
         precisionDisplay() {
-            return this.precision.toFixed(2)
-        },
-        accuracyColor() {
-            if (this.accuracy < 3) return 'green'
-            if (this.accuracy < 5) return 'orange'
-            return 'red'
-        },
-        precisionColor() {
-            if (this.precision < 2) return 'green'
-            if (this.precision < 4) return 'orange'
-            return 'red'
+            return formatMetric(this.precision)
         },
         samplesWithinThreshold() {
             if (!this.hasPredictionData) return 0
@@ -179,14 +181,8 @@ export default {
             if (!this.hasPredictionData) return '0.0'
             return ((this.samplesWithinThreshold / this.totalSamples) * 100).toFixed(1)
         },
-        thresholdColor() {
-            const percentage = parseFloat(this.thresholdPercentage)
-            if (percentage >= 80) return 'green'
-            if (percentage >= 60) return 'orange'
-            return 'red'
-        },
         centroidDistance() {
-            if (!this.hasPredictionData) return '0.00'
+            if (!this.hasPredictionData) return 'Unavailable'
             let sumX = 0
             let sumY = 0
             let count = 0
@@ -200,10 +196,10 @@ export default {
                 }
             })
             
-            if (count === 0) return '0.00'
+            if (count === 0) return 'Unavailable'
             const centroidX = sumX / count
             const centroidY = sumY / count
-            return this.euclidianDistance(this.x, centroidX, this.y, centroidY).toFixed(2)
+            return formatMetric(this.euclidianDistance(this.x, centroidX, this.y, centroidY))
         },
         minDistance() {
             if (!this.hasPredictionData) return '0.00'
@@ -273,23 +269,21 @@ export default {
             ctx.fillStyle = '#f5f5f5'
             ctx.fillRect(0, 0, width, height)
             
-            // Find bounds for scaling
-            const allX = [...this.predictionX, this.x]
-            const allY = [...this.predictionY, this.y]
+            const threshold = Number(this.threshold)
+            const allX = [...this.predictionX, this.x - threshold, this.x + threshold]
+            const allY = [...this.predictionY, this.y - threshold, this.y + threshold]
             const minX = Math.min(...allX)
             const maxX = Math.max(...allX)
             const minY = Math.min(...allY)
             const maxY = Math.max(...allY)
             
-            // Add some margin to bounds
-            const rangeX = maxX - minX || 100
-            const rangeY = maxY - minY || 100
-            const marginX = rangeX * 0.1
-            const marginY = rangeY * 0.1
-            
-            // Scale function
-            const scaleX = (x) => padding + ((x - minX + marginX) / (rangeX + 2 * marginX)) * (width - 2 * padding)
-            const scaleY = (y) => padding + ((y - minY + marginY) / (rangeY + 2 * marginY)) * (height - 2 * padding)
+            const rangeX = Math.max(maxX - minX, 1)
+            const rangeY = Math.max(maxY - minY, 1)
+            const scale = Math.min((width - 2 * padding) / rangeX, (height - 2 * padding) / rangeY) / 1.2
+            const centerX = (minX + maxX) / 2
+            const centerY = (minY + maxY) / 2
+            const scaleX = (x) => width / 2 + (x - centerX) * scale
+            const scaleY = (y) => height / 2 + (y - centerY) * scale
             
             // Draw grid
             ctx.strokeStyle = '#e0e0e0'
@@ -310,7 +304,7 @@ export default {
             // Draw threshold circle around target
             const targetX = scaleX(this.x)
             const targetY = scaleY(this.y)
-            const thresholdRadius = (this.threshold / rangeX) * (width - 2 * padding)
+            const thresholdRadius = threshold * scale
             
             ctx.strokeStyle = 'rgba(128, 128, 128, 0.3)'
             ctx.lineWidth = 2
@@ -379,6 +373,51 @@ export default {
     overflow-y: auto;
 }
 
+.point-metrics,
+.sample-statistics-list {
+    display: grid;
+    gap: 10px;
+}
+
+.point-metric,
+.sample-statistic {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: baseline;
+    column-gap: 12px;
+}
+
+.point-metric {
+    row-gap: 2px;
+}
+
+.point-metric dt {
+    font-weight: 700;
+}
+
+.sample-statistic dt {
+    font-weight: 500;
+}
+
+.point-metric dd,
+.sample-statistic dd {
+    margin: 0;
+    text-align: right;
+}
+
+.point-metric .metric-description {
+    grid-column: 1 / -1;
+    text-align: left;
+}
+
+.sample-statistic {
+    row-gap: 4px;
+}
+
+.sample-progress {
+    grid-column: 1 / -1;
+}
+
 .scatter-container {
     display: flex;
     justify-content: center;
@@ -388,14 +427,28 @@ export default {
 }
 
 .legend {
-    font-size: 11px;
+    padding: 0;
+    list-style: none;
+    text-align: left;
+    font-size: 12px;
     color: #666;
 }
 
 .legend-item {
-    display: inline-flex;
-    align-items: center;
-    gap: 2px;
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+}
+
+.legend-item .v-icon,
+.legend-threshold {
+    flex: 0 0 12px;
+}
+
+.legend-threshold {
+    height: 12px;
+    border: 1px dashed #888;
+    border-radius: 50%;
 }
 
 /* Compact row spacing */
@@ -403,7 +456,4 @@ export default {
     margin-bottom: 0;
 }
 
-.v-card-text .v-row + .v-row {
-    margin-top: 4px;
-}
 </style>

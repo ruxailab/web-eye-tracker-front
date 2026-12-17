@@ -286,13 +286,13 @@ export default {
           ];
 
         if (data) {
-          p.precision = data.PrecisionSD ? Number(data.PrecisionSD).toFixed(2) : "0.00";
-          p.accuracy = data.Accuracy ? Number(data.Accuracy).toFixed(2) : "0.00";
+          p.precision = data.PrecisionSD == null ? null : Number(data.PrecisionSD).toFixed(2);
+          p.accuracy = data.Accuracy == null ? null : Number(data.Accuracy).toFixed(2);
           p.predictionX = data.predicted_x || [];
           p.predictionY = data.predicted_y || [];
         } else {
-          p.precision = "0.00";
-          p.accuracy = "0.00";
+          p.precision = null;
+          p.accuracy = null;
           p.predictionX = [];
           p.predictionY = [];
         }

@@ -775,13 +775,13 @@ export default {
         const element = predictions[this.usedPattern[a].x.toString().split('.')[0]]?.[this.usedPattern[a].y.toString().split('.')[0]];
 
         if (element) {
-          this.usedPattern[a].precision = element.PrecisionSD ? element.PrecisionSD.toFixed(2) : "0.00";
-          this.usedPattern[a].accuracy = element.Accuracy ? element.Accuracy.toFixed(2) : "0.00";
+          this.usedPattern[a].precision = element.PrecisionSD == null ? null : Number(element.PrecisionSD).toFixed(2);
+          this.usedPattern[a].accuracy = element.Accuracy == null ? null : Number(element.Accuracy).toFixed(2);
           this.usedPattern[a].predictionX = element.predicted_x || [];
           this.usedPattern[a].predictionY = element.predicted_y || [];
         } else {
-          this.usedPattern[a].precision = "0.00";
-          this.usedPattern[a].accuracy = "0.00";
+          this.usedPattern[a].precision = null;
+          this.usedPattern[a].accuracy = null;
           this.usedPattern[a].predictionX = [];
           this.usedPattern[a].predictionY = [];
         }
