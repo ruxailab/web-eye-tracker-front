@@ -293,7 +293,7 @@ export default {
       calibFinished: false,
       currentStep: 1,
       animationRefreshRate: 10,
-      animationFrames: 250,
+      animationFrames: 50,
       innerCircleRadius: 5,
       usedPattern: [],
       fromRuxailab: false,
