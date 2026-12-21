@@ -289,6 +289,13 @@ export default {
 
       // calibration
       circleIrisPoints: [],
+      liveTraceTrail: [],
+      focusProgress: 0,
+      onlineRidgeX: null,
+      onlineRidgeY: null,
+      onlineRidgeReady: false,
+      onlineSmoothX: null,
+      onlineSmoothY: null,
       calibPredictionPoints: [],
       calibFinished: false,
       currentStep: 1,
@@ -667,9 +674,38 @@ export default {
           }
           const newPrediction = { leftIris, rightIris, normFeatures };
           point.data.push(newPrediction);
+          this.focusProgress = Math.min(1, a / Math.max(1, this.predByPointCount));
+          if (normFeatures) {
+            let pred = null;
+            if (this.onlineRidgeReady) {
+              pred = this.predictOnlineRidge(normFeatures);
+            } else {
+              const avgNx = (normFeatures.norm_lx + normFeatures.norm_rx) / 2;
+              const avgNy = (normFeatures.norm_ly + normFeatures.norm_ry) / 2;
+              pred = {
+                x: Math.max(0, Math.min(window.innerWidth, window.innerWidth * (0.5 + avgNx * 3.0))),
+                y: Math.max(0, Math.min(window.innerHeight, window.innerHeight * (0.5 - avgNy * 4.2))),
+              };
+            }
+            if (pred) {
+              if (this.onlineSmoothX === null) {
+                this.onlineSmoothX = pred.x;
+                this.onlineSmoothY = pred.y;
+              } else {
+                const alpha = 0.22;
+                this.onlineSmoothX = alpha * pred.x + (1 - alpha) * this.onlineSmoothX;
+                this.onlineSmoothY = alpha * pred.y + (1 - alpha) * this.onlineSmoothY;
+              }
+              this.liveTraceTrail.push({ x: this.onlineSmoothX, y: this.onlineSmoothY });
+              if (this.liveTraceTrail.length > 26) this.liveTraceTrail.shift();
+            }
+          }
           const radius = (this.radius / this.predByPointCount) * a
           this.drawPoint(point.x, point.y, radius)
           a++;
+          if (a >= this.predByPointCount) {
+            this.fitOnlineRidge();
+          }
         }
         await new Promise(resolve => setTimeout(resolve, timeBetweenCaptures));
       }
@@ -697,6 +733,87 @@ export default {
       const distance = Math.sqrt(xDistance * xDistance + yDistance * yDistance);
       return distance;
     },
+    solveLinearSystem(A, b) {
+      const n = b.length;
+      const M = A.map((row, i) => [...row, b[i]]);
+      for (let col = 0; col < n; col++) {
+        let maxRow = col;
+        for (let r = col + 1; r < n; r++) {
+          if (Math.abs(M[r][col]) > Math.abs(M[maxRow][col])) maxRow = r;
+        }
+        [M[col], M[maxRow]] = [M[maxRow], M[col]];
+        const pivot = M[col][col];
+        if (Math.abs(pivot) < 1e-9) return null;
+        for (let j = col; j <= n; j++) M[col][j] /= pivot;
+        for (let r = 0; r < n; r++) {
+          if (r === col) continue;
+          const factor = M[r][col];
+          for (let j = col; j <= n; j++) M[r][j] -= factor * M[col][j];
+        }
+      }
+      return M.map((row) => row[n]);
+    },
+    fitRidgeWeights(X, y, lambda = 1.0) {
+      const d = X[0].length;
+      const XtX = Array.from({ length: d }, () => Array(d).fill(0));
+      const Xty = Array(d).fill(0);
+      for (let i = 0; i < X.length; i++) {
+        const row = X[i];
+        const target = y[i];
+        for (let j = 0; j < d; j++) {
+          Xty[j] += row[j] * target;
+          for (let k = j; k < d; k++) {
+            XtX[j][k] += row[j] * row[k];
+          }
+        }
+      }
+      for (let j = 0; j < d; j++) {
+        for (let k = 0; k < j; k++) XtX[j][k] = XtX[k][j];
+        if (j > 0) XtX[j][j] += lambda;
+      }
+      return this.solveLinearSystem(XtX, Xty);
+    },
+    fitOnlineRidge() {
+      const pts = this.usedPattern.filter((p) => p.data && p.data.length > 0);
+      if (pts.length < 2) return;
+      const Xx = [];
+      const Xy = [];
+      const yx = [];
+      const yy = [];
+      pts.forEach((p) => {
+        p.data.forEach((d) => {
+          if (!d.normFeatures) return;
+          const nf = d.normFeatures;
+          Xx.push([1, nf.norm_lx, nf.norm_rx, nf.norm_lx - nf.norm_rx, nf.head_yaw, nf.head_pitch, nf.head_roll]);
+          Xy.push([1, nf.norm_ly, nf.norm_ry, nf.norm_ly - nf.norm_ry, nf.head_yaw, nf.head_pitch, nf.head_roll]);
+          yx.push(p.x);
+          yy.push(p.y);
+        });
+      });
+      if (Xx.length < 20) return;
+      const wx = this.fitRidgeWeights(Xx, yx, 0.001);
+      const wy = this.fitRidgeWeights(Xy, yy, 0.001);
+      if (wx && wy) {
+        this.onlineRidgeX = wx;
+        this.onlineRidgeY = wy;
+        this.onlineRidgeReady = true;
+      }
+    },
+    predictOnlineRidge(nf) {
+      if (!this.onlineRidgeX || !this.onlineRidgeY) return null;
+      const fx = [1, nf.norm_lx, nf.norm_rx, nf.norm_lx - nf.norm_rx, nf.head_yaw, nf.head_pitch, nf.head_roll];
+      const fy = [1, nf.norm_ly, nf.norm_ry, nf.norm_ly - nf.norm_ry, nf.head_yaw, nf.head_pitch, nf.head_roll];
+      let px = 0;
+      let py = 0;
+      for (let i = 0; i < 7; i++) {
+        px += fx[i] * this.onlineRidgeX[i];
+        py += fy[i] * this.onlineRidgeY[i];
+      }
+      return {
+        x: Math.max(0, Math.min(window.innerWidth, px)),
+        y: Math.max(0, Math.min(window.innerHeight, py)),
+      };
+    },
     drawPoint(x, y, radius) {
       const canvas = document.getElementById('canvas');
 
@@ -708,6 +825,25 @@ export default {
       ctx.clearRect(0, 0, canvas.width, canvas.height)
       ctx.fillStyle = this.backgroundColor;
       ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      // Thermal heatmap trail during calibration
+      if (this.liveTraceTrail.length > 1) {
+        for (let i = 0; i < this.liveTraceTrail.length; i++) {
+          const pt = this.liveTraceTrail[i];
+          const t = (i + 1) / this.liveTraceTrail.length;
+          const r = 22 + t * 38;
+          const hue = Math.round(210 - t * 210);
+          const grad = ctx.createRadialGradient(pt.x, pt.y, 2, pt.x, pt.y, r);
+          grad.addColorStop(0, `hsla(${hue}, 95%, 55%, ${0.08 + t * 0.2})`);
+          grad.addColorStop(0.55, `hsla(${hue}, 90%, 50%, ${0.04 + t * 0.1})`);
+          grad.addColorStop(1, `hsla(${hue}, 90%, 50%, 0)`);
+          ctx.fillStyle = grad;
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
       //circle 
       ctx.beginPath();
       ctx.strokeStyle = this.pointColor;

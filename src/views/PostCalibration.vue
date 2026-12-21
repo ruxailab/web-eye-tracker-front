@@ -53,6 +53,18 @@
                     <v-icon>mdi-plus</v-icon>
                 </v-btn>
                 <v-btn text small @click="fitBoard">Fit all</v-btn>
+                <v-btn
+                    v-if="hasLivePredictors"
+                    small
+                    depressed
+                    color="indigo"
+                    dark
+                    class="ml-2 text-none"
+                    @click="showLiveTracing = true"
+                >
+                    <v-icon left small>mdi-eye-outline</v-icon>
+                    Live Gaze Tracing
+                </v-btn>
             </div>
             <div v-if="!referenceFrame" class="board-notice">
                 Original screen dimensions are unavailable; only recorded points are shown.
@@ -87,6 +99,13 @@
             @change-split="handleChangeSplit"
             @reset-to-selected="handleResetToSelected"
         />
+        <LiveGazeOverlay
+            v-if="showLiveTracing && hasLivePredictors"
+            :live-predictors="modelComparison.live_predictors"
+            :initial-model="activeCanvasModel"
+            :dataset-info="modelComparison.dataset"
+            @close="showLiveTracing = false"
+        />
 
         </template>
     </div>
@@ -96,6 +115,7 @@
 import PointModal from '@/components/calibration/PointModal.vue'
 import ConfigModal from '@/components/calibration/ConfigModal.vue'
 import ModelComparisonPanel from '@/components/calibration/ModelComparisonPanel.vue'
+import LiveGazeOverlay from '@/components/calibration/LiveGazeOverlay.vue'
 import firebase from 'firebase/app'
 import 'firebase/auth'
 import { isFullscreen, requestFullscreen } from '@/services/fullscreen'
@@ -110,7 +130,8 @@ export default {
     components: {
         PointModal,
         ConfigModal,
-        ModelComparisonPanel
+        ModelComparisonPanel,
+        LiveGazeOverlay
     },
 
     data() {
@@ -139,6 +160,7 @@ export default {
             activeSplit: 'leave_one_point_out',
             useComparisonCanvas: false,
             comparePatternOverlay: [],
+            showLiveTracing: false,
             originalPattern: [],
             boardView: { zoom: 1, x: 0, y: 0 },
             boardFitZoom: 1,
@@ -195,6 +217,10 @@ export default {
         },
         modelComparison() {
             return this.calibValidationResult?.model_comparison || null
+        },
+        hasLivePredictors() {
+            const lp = this.modelComparison?.live_predictors
+            return Boolean(lp && Object.keys(lp).length > 0)
         },
         circleIrisPoints() {
             return this.$store.state.calibration.runtime.circleIrisPoints
