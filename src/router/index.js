@@ -113,7 +113,7 @@ router.beforeEach(async (to, from, next) => {
   if (to.path === '/postCalibration' && to.query.redirectingToRuxailab === 'true' &&
       (to.query.session || !store.state.calibration.integrationToken)) {
     try {
-      const snapshot = readPostCalibrationSession(to.query.session)
+      const snapshot = await readPostCalibrationSession(to.query.session)
       if (!snapshot?.integrated || !/^[a-f0-9]{64}$/.test(snapshot.integrationToken || '')) {
         throw new Error('Integration session is unavailable')
       }

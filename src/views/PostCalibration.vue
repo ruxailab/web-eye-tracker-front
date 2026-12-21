@@ -241,7 +241,7 @@ export default {
         } else if (this.pattern.length && !this.sessionId) {
             try {
                 this.sessionId = createPostCalibrationSessionId()
-                if (this.persistSession()) {
+                if (await this.persistSession()) {
                     await this.$router.replace({
                         query: { ...this.$route.query, session: this.sessionId },
                     })
@@ -273,7 +273,7 @@ export default {
         this.canvasReady = true
         this.fitBoard()
       },
-        persistSession() {
+        async persistSession() {
             try {
                 const state = this.$store.state.calibration
                 const calibration = { ...state }
@@ -283,7 +283,7 @@ export default {
                 if (!this.redirectingToRuxailab && (!user || user.isAnonymous)) {
                     throw new Error('Authenticated user is required')
                 }
-                savePostCalibrationSession(this.sessionId, {
+                await savePostCalibrationSession(this.sessionId, {
                     version: 1,
                     integrated: this.redirectingToRuxailab,
                     uid: this.redirectingToRuxailab ? null : user.uid,
@@ -301,8 +301,8 @@ export default {
             }
         },
 
-        restoreSession() {
-            const snapshot = readPostCalibrationSession(this.sessionId)
+        async restoreSession() {
+            const snapshot = await readPostCalibrationSession(this.sessionId)
             const user = firebase.auth().currentUser
             if (!snapshot || snapshot.integrated !== this.redirectingToRuxailab ||
                 (!snapshot.integrated && (!user || user.isAnonymous || snapshot.uid !== user.uid))) {
