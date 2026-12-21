@@ -29,7 +29,7 @@
                 <div class="custom-outline note-box">
                     <v-icon small color="info" class="mr-2">mdi-information</v-icon>
                     <span class="note-text">
-                        <strong>Note:</strong> Your chosen model is displayed first on the results canvas, and all 9 candidate models are evaluated together so you can compare them right on the post-calibration screen.
+                        <strong>Note:</strong> Your chosen model is displayed first on the results canvas, and all 12 candidate models are evaluated together so you can compare them right on the post-calibration screen.
                     </span>
                 </div>
             </v-card>
@@ -51,9 +51,12 @@ export default {
                 'Polynomial Ridge (deg 2)',
                 'Huber Regressor (deg 2)',
                 'Lasso Regression',
+                'Elastic Net',
                 'Bayesian Ridge',
                 'SGD Regressor',
                 'Support Vector Regressor (Linear)',
+                'Support Vector Regressor (RBF)',
+                'Support Vector Regressor (Poly)',
                 'Random Forest Regressor'
             ]
         }
