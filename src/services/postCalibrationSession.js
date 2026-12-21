@@ -27,10 +27,41 @@ export function readPostCalibrationSession(id) {
   return snapshot
 }
 
+function compactSnapshot(snapshot) {
+  const models = snapshot?.predict?.calibValidationResult?.model_comparison?.models
+  if (!Array.isArray(models)) return snapshot
+  return {
+    ...snapshot,
+    predict: {
+      ...snapshot.predict,
+      calibValidationResult: {
+        ...snapshot.predict.calibValidationResult,
+        model_comparison: {
+          ...snapshot.predict.calibValidationResult.model_comparison,
+          models: models.map((m) => {
+            const copy = { ...m }
+            if (copy.stratified_80_20?.points_map) {
+              const rest = { ...copy.stratified_80_20 }
+              delete rest.points_map
+              copy.stratified_80_20 = rest
+            }
+            if (copy.leave_one_point_out?.points_map) {
+              const rest = { ...copy.leave_one_point_out }
+              delete rest.points_map
+              copy.leave_one_point_out = rest
+            }
+            return copy
+          }),
+        },
+      },
+    },
+  }
+}
+
 export function savePostCalibrationSession(id, snapshot) {
   const key = storageKey(id)
   sessionStorage.removeItem(key)
-  sessionStorage.setItem(key, JSON.stringify(snapshot))
+  sessionStorage.setItem(key, JSON.stringify(compactSnapshot(snapshot)))
 }
 
 export function clearPostCalibrationSession() {
