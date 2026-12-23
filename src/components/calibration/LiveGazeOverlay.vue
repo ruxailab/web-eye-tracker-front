@@ -62,6 +62,8 @@
 </template>
 
 <script>
+import * as tf from "@tensorflow/tfjs-core";
+import "@tensorflow/tfjs-backend-webgl";
 const faceLandmarksDetection = require("@tensorflow-models/face-landmarks-detection");
 
 export default {
@@ -166,6 +168,8 @@ export default {
         await video.play();
 
         this.statusText = "Loading FaceMesh...";
+        await tf.setBackend("webgl").catch(() => {});
+        await tf.ready();
         this.detector = await faceLandmarksDetection.createDetector(
           faceLandmarksDetection.SupportedModels.MediaPipeFaceMesh,
           { runtime: "tfjs", maxFaces: 1, refineLandmarks: true }
@@ -248,6 +252,7 @@ export default {
 
       let px = this.evalAxis(rawX, spec.x, spec.use_poly);
       let py = this.evalAxis(rawY, spec.y, spec.use_poly);
+      if (!Number.isFinite(px) || !Number.isFinite(py)) return null;
 
       if (this.datasetInfo && this.datasetInfo.screen_width && this.datasetInfo.screen_height) {
         px *= window.innerWidth / this.datasetInfo.screen_width;
