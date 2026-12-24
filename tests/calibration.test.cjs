@@ -158,6 +158,59 @@ test('recorded calibration preserves zero and missing point metrics', async () =
   assert.ok(commits.some(([name, value]) => name === 'setMockPattern' && value.length === 0));
 });
 
+test('a failed calibration request keeps the samples and can be retried', async () => {
+  const record = loadRecord();
+  const responses = [
+    () => { throw new Error('Network Error'); },
+    () => 'not json',
+    () => null,
+    () => '{"1":{"1":{"Accuracy":2,"PrecisionSD":NaN}}}',
+  ];
+  const sent = [];
+  const commits = [];
+  const routes = [];
+  let stopped = 0;
+  const view = {
+    ...record.data(),
+    usedPattern: [{ x: 1, y: 1 }],
+    circleIrisPoints: [{ left_iris_x: 1, point_x: 1, point_y: 1 }],
+    calibPredictionPoints: [{ left_iris_x: 2, point_x: 1, point_y: 1 }],
+    $store: {
+      state: { calibration: {} },
+      commit(name) { commits.push(name); },
+      dispatch: async (name, payload) => {
+        if (name !== 'sendData') return undefined;
+        sent.push([payload.circleIrisPoints.length, payload.calibPredictionPoints.length]);
+        return responses[sent.length - 1]();
+      },
+    },
+    stopRecord: async () => { stopped++; },
+    $router: { push: (path) => routes.push(path) },
+  };
+  const previousWindow = global.window;
+  const previousError = console.error;
+  global.window = { innerHeight: 100, innerWidth: 100 };
+  console.error = () => {};
+  try {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await record.methods.endCalib.call(view);
+      assert.match(view.finishError, /please try again/);
+      assert.equal(view.finishingCalibration, false);
+      assert.equal(view.calibFinished, false);
+    }
+    assert.deepEqual([commits, routes, stopped], [[], [], 0]);
+    await record.methods.endCalib.call(view);
+  } finally {
+    global.window = previousWindow;
+    console.error = previousError;
+  }
+  assert.deepEqual(sent, [[1, 1], [1, 1], [1, 1], [1, 1]]);
+  assert.equal(view.finishError, '');
+  assert.equal(view.usedPattern[0].accuracy, '2.00');
+  assert.equal(stopped, 1);
+  assert.deepEqual(routes, ['/postCalibration?redirectingToRuxailab=false']);
+});
+
 test('a new recording starts with all configured points in both phases', async () => {
   const record = loadRecord();
   const state = { calibration: { pointNumber: '5' }, detect: { model: {} } };

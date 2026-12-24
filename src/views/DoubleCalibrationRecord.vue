@@ -222,7 +222,8 @@
                     </div>
                   </v-alert>
 
-                  <v-alert color="#002D51" dark class="mb-4">
+                  <v-alert v-if="finishError" type="error" class="mb-4 text-left">{{ finishError }}</v-alert>
+                  <v-alert v-else color="#002D51" dark class="mb-4">
                     <div class="text-center">
                       <v-icon left>mdi-check-circle</v-icon>
                       <span class="font-weight-bold">Your eye tracking calibration was successful!</span>
@@ -243,7 +244,7 @@
                   <v-btn x-large color="#002D51" dark :disabled="finishingCalibration || isCollecting"
                     :loading="finishingCalibration" @click="endCalib()" class="px-12">
                     <v-icon left size="32">mdi-check-bold</v-icon>
-                    <span class="text-h5">Finish</span>
+                    <span class="text-h5">{{ finishError ? 'Try again' : 'Finish' }}</span>
                   </v-btn>
                 </v-card-actions>
               </v-card>
@@ -310,6 +311,7 @@ export default {
       recordingReady: false,
       navigationBlockedDialog: false,
       finishingCalibration: false,
+      finishError: '',
       showPressReminder: false,
       pressPromptTimeout: null,
     };
@@ -746,6 +748,7 @@ export default {
     async endCalib() {
       if (this.finishingCalibration) return;
       this.finishingCalibration = true;
+      this.finishError = '';
       this.calibrationStarted = false;
 
       this.calibPredictionPoints.forEach(element => {
@@ -755,25 +758,30 @@ export default {
       const screenHeight = window.innerHeight
       const screenWidth = window.innerWidth
 
-      let predictions = await this.$store.dispatch('sendData', {
-        fromRuxailab: false,
-        circleIrisPoints: this.circleIrisPoints,
-        calibPredictionPoints: this.calibPredictionPoints,
-        screenHeight,
-        screenWidth,
-        k: this.$store.state.calibration.pointNumber,
-        threshold: this.$store.state.calibration.threshold,
-        userId: this.$store.state.userId,
-        studyId: this.$store.state.studyId,
-      })
-
-      if (typeof predictions === 'string') {
-        predictions = predictions.replace(/NaN/g, '1');
-        try {
-          predictions = JSON.parse(predictions);
-        } catch (error) {
-          console.error('Error parsing predictions string:', error);
+      let predictions;
+      try {
+        predictions = await this.$store.dispatch('sendData', {
+          fromRuxailab: false,
+          circleIrisPoints: this.circleIrisPoints,
+          calibPredictionPoints: this.calibPredictionPoints,
+          screenHeight,
+          screenWidth,
+          k: this.$store.state.calibration.pointNumber,
+          threshold: this.$store.state.calibration.threshold,
+          userId: this.$store.state.userId,
+          studyId: this.$store.state.studyId,
+        })
+        if (typeof predictions === 'string') {
+          predictions = JSON.parse(predictions.replace(/NaN/g, '1'));
         }
+        if (!predictions || typeof predictions !== 'object' || Array.isArray(predictions)) {
+          throw new Error('Invalid response while finishing calibration');
+        }
+      } catch (error) {
+        console.error('Could not finish calibration:', error);
+        this.finishError = 'Could not process your calibration. Your samples have been kept, so please try again.';
+        this.finishingCalibration = false;
+        return;
       }
       this.$store.commit('setCalibValidationResult', predictions)
 
