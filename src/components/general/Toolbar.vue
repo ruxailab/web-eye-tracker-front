@@ -39,7 +39,7 @@ export default {
   methods: {
     async logout() {
       try {
-        clearPostCalibrationSession()
+        await clearPostCalibrationSession()
         await firebase.auth().signOut()
         this.$store.commit('resetAll')
         await this.$router.push('/login')

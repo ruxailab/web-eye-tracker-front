@@ -14,7 +14,7 @@ const source = babel.transformSync(component.script.content, {
   plugins: ['@babel/plugin-transform-modules-commonjs'],
 }).code;
 
-function createToolbar() {
+function createToolbar({ clearSession, signOut, store, router } = {}) {
   let notify;
   let unsubscribed = false;
   const loaded = new Module(filename, module);
@@ -22,20 +22,25 @@ function createToolbar() {
   loaded.paths = Module._nodeModulePaths(path.dirname(filename));
   loaded.require = (id) => {
     if (id === 'firebase/app') return { auth: () => ({
+      signOut,
       onAuthStateChanged(callback) {
         notify = callback;
         return () => { unsubscribed = true; };
       },
     }) };
     if (id === 'firebase/auth') return {};
-    if (id === '@/services/postCalibrationSession') return {};
+    if (id === '@/services/postCalibrationSession') return { clearPostCalibrationSession: clearSession };
     return require(id);
   };
   loaded._compile(source, filename);
   const vm = new Vue({
     ...loaded.exports.default,
     ...compiler.compileToFunctions(component.template.content),
-    beforeCreate() { this.$route = { name: 'Dashboard' }; },
+    beforeCreate() {
+      this.$route = { name: 'Dashboard' };
+      this.$store = store;
+      this.$router = router;
+    },
   });
   vm.$mount();
   return { vm, notify: (user) => notify(user), unsubscribed: () => unsubscribed };
@@ -93,5 +98,34 @@ test('dashboard button is available only to signed-in users outside the dashboar
   notify(null);
   vm.$route.name = 'Login';
   assert.equal(dashboardButton(), undefined);
+  vm.$destroy();
+});
+
+test('logout clears the stored session before signing out and reports a failure', async () => {
+  const calls = [];
+  let clearSession = async () => {
+    await new Promise((resolve) => setImmediate(resolve));
+    calls.push('clear');
+  };
+  const { vm } = createToolbar({
+    clearSession: () => clearSession(),
+    signOut: async () => { calls.push('signOut'); },
+    store: { commit: (name) => calls.push(name) },
+    router: { push: async (path) => { calls.push(path); } },
+  });
+  await vm.logout();
+  assert.deepEqual(calls, ['clear', 'signOut', 'resetAll', '/login']);
+
+  calls.length = 0;
+  clearSession = async () => { throw new Error('storage unavailable'); };
+  const previousError = console.error;
+  console.error = () => {};
+  try {
+    await vm.logout();
+  } finally {
+    console.error = previousError;
+  }
+  assert.deepEqual(calls, []);
+  assert.match(vm.error, /Could not clear the local session/);
   vm.$destroy();
 });

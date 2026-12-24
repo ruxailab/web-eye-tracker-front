@@ -91,7 +91,7 @@ function calibration(fromDashboard = false) {
   };
 }
 
-test('restores saved and unsaved standalone data only for the same signed-in user', () => {
+test('restores saved and unsaved standalone data only for the same signed-in user', async () => {
   global.sessionStorage = memoryStorage();
   const user = { current: { uid: 'user-1', isAnonymous: false } };
   const methods = loadView(user).methods;
@@ -102,26 +102,26 @@ test('restores saved and unsaved standalone data only for the same signed-in use
       $store: makeStore(original), redirectingToRuxailab: false,
       calibValidationResult: result, sentToRuxailab: false, sessionId,
     };
-    methods.persistSession.call(view);
-    const saved = session.readPostCalibrationSession(sessionId);
+    await methods.persistSession.call(view);
+    const saved = await session.readPostCalibrationSession(sessionId);
     assert.equal(saved.uid, 'user-1');
     assert.equal(saved.integrationToken, null);
     assert.equal('calibrations' in saved.calibration, false);
     assert.equal('integrationToken' in saved.calibration, false);
 
     const restored = { $store: makeStore(), redirectingToRuxailab: false, sessionId };
-    methods.restoreSession.call(restored);
+    await methods.restoreSession.call(restored);
     assert.deepEqual(restored.$store.state.calibration.runtime, original.runtime);
     assert.equal(restored.$store.state.calibration.fromDashboard, fromDashboard);
     assert.deepEqual(restored.$store.state.calibration.sourceCalibration, original.sourceCalibration);
     assert.deepEqual(restored.$store.state.predict.calibValidationResult, result);
   }
   user.current = { uid: 'user-2', isAnonymous: false };
-  assert.throws(() => methods.restoreSession.call({
+  await assert.rejects(() => methods.restoreSession.call({
     $store: makeStore(), redirectingToRuxailab: false, sessionId,
   }), /matching calibration session/);
-  session.clearPostCalibrationSession();
-  assert.equal(session.readPostCalibrationSession(sessionId), null);
+  await session.clearPostCalibrationSession();
+  assert.equal(await session.readPostCalibrationSession(sessionId), null);
 });
 
 test('legacy standalone sessions without origin cannot accidentally create a duplicate', async () => {
@@ -129,7 +129,7 @@ test('legacy standalone sessions without origin cannot accidentally create a dup
   const methods = loadView({ current: { uid: 'user-1', isAnonymous: false } }).methods;
   const oldCalibration = calibration();
   delete oldCalibration.sourceCalibration;
-  session.savePostCalibrationSession(sessionId, {
+  await session.savePostCalibrationSession(sessionId, {
     version: 1, integrated: false, uid: 'user-1', integrationToken: null,
     sentToRuxailab: false, calibration: oldCalibration, result: null,
   });
@@ -139,7 +139,7 @@ test('legacy standalone sessions without origin cannot accidentally create a dup
     savingCalib: false, fromDashboard: false,
     get sourceCalibration() { return this.$store.state.calibration.sourceCalibration; },
   };
-  methods.restoreSession.call(view);
+  await methods.restoreSession.call(view);
   store.dispatch = () => { throw new Error('must not save'); };
   await methods.saveCalib.call(view);
   assert.match(view.saveError, /older session cannot be saved safely/);
@@ -176,7 +176,7 @@ test('saving standalone results prevents duplicates and retains saved status if 
   assert.equal(view.fromDashboard, true);
   assert.equal(view.savingCalib, false);
   assert.match(view.saveError, /Calibration saved/);
-  assert.equal(session.readPostCalibrationSession(sessionId).calibration.fromDashboard, true);
+  assert.equal((await session.readPostCalibrationSession(sessionId)).calibration.fromDashboard, true);
   await methods.saveCalib.call(view);
   assert.equal(calls, 1);
 });
@@ -385,12 +385,12 @@ test('opens, refreshes and restores the correct calibration for each URL', async
   store.state.calibration.threshold = 300;
   store.state.calibration.mockPattern = [{ x: 10, y: 20 }];
   component.watch.threshold.call(view);
-  assert.equal(session.readPostCalibrationSession(firstId).calibration.threshold, 300);
-  assert.deepEqual(session.readPostCalibrationSession(firstId).calibration.mockPattern, [{ x: 10, y: 20 }]);
+  assert.equal((await session.readPostCalibrationSession(firstId)).calibration.threshold, 300);
+  assert.deepEqual((await session.readPostCalibrationSession(firstId)).calibration.mockPattern, [{ x: 10, y: 20 }]);
   const otherId = '2'.repeat(32);
   const other = calibration(true);
   other.calibName = 'another calibration';
-  session.savePostCalibrationSession(otherId, {
+  await session.savePostCalibrationSession(otherId, {
     version: 1, integrated: false, uid: 'user-1', calibration: other, result: null,
   });
   view.$store = makeStore({ runtime: { usedPattern: [] } });
@@ -402,9 +402,9 @@ test('opens, refreshes and restores the correct calibration for each URL', async
   await methods.initializeSession.call(view);
   assert.equal(view.$store.state.calibration.calibName, 'another calibration');
   global.sessionStorage.setItem('unrelated', 'preserve');
-  session.clearPostCalibrationSession();
-  assert.equal(session.readPostCalibrationSession(firstId), null);
-  assert.equal(session.readPostCalibrationSession(otherId), null);
+  await session.clearPostCalibrationSession();
+  assert.equal(await session.readPostCalibrationSession(firstId), null);
+  assert.equal(await session.readPostCalibrationSession(otherId), null);
   assert.equal(global.sessionStorage.getItem('unrelated'), 'preserve');
 });
 
@@ -428,19 +428,19 @@ test('restores integration authorization and remembers successful submission', a
   const oldWindow = global.window;
   global.window = { screen: { height: 100, width: 100 } };
   try {
-    view.persistSession();
+    await view.persistSession();
     await methods.sendCalibToRuxailab.call(view);
   } finally {
     global.window = oldWindow;
   }
-  const snapshot = session.readPostCalibrationSession(sessionId);
+  const snapshot = await session.readPostCalibrationSession(sessionId);
   assert.equal(snapshot.integrationToken, 'a'.repeat(64));
   assert.equal(snapshot.sentToRuxailab, true);
   const restored = { $store: makeStore(), redirectingToRuxailab: true, sessionId };
-  methods.restoreSession.call(restored);
+  await methods.restoreSession.call(restored);
   assert.equal(restored.sentToRuxailab, true);
   assert.deepEqual(restored.$store.state.calibration.runtime, state.runtime);
-  assert.throws(() => methods.restoreSession.call({
+  await assert.rejects(() => methods.restoreSession.call({
     $store: makeStore(), redirectingToRuxailab: false, sessionId,
   }), /matching calibration session/);
 });
@@ -465,7 +465,7 @@ test('initializes integrated mode before rendering and preserves standalone whee
 
 test('router restores an integrated session before requiring standalone login', async () => {
   global.sessionStorage = memoryStorage();
-  session.savePostCalibrationSession(sessionId, {
+  await session.savePostCalibrationSession(sessionId, {
     version: 1, integrated: true, integrationToken: 'a'.repeat(64), calibration: calibration(),
   });
   let guard;
@@ -534,10 +534,10 @@ test('root redirects to dashboard or login based on authentication', async () =>
   }
 });
 
-test('reports storage failure and never restores an older snapshot as a new calibration', () => {
+test('reports storage failure and never restores an older snapshot as a new calibration', async () => {
   const data = memoryStorage();
   global.sessionStorage = data;
-  session.savePostCalibrationSession(sessionId, {
+  await session.savePostCalibrationSession(sessionId, {
     version: 1, integrated: false, calibration: calibration(),
   });
   global.sessionStorage = {
@@ -549,19 +549,19 @@ test('reports storage failure and never restores an older snapshot as a new cali
     $store: makeStore(calibration()), redirectingToRuxailab: false,
     calibValidationResult: {}, sentToRuxailab: false, sessionId,
   };
-  methods.persistSession.call(view);
+  await methods.persistSession.call(view);
   assert.match(view.sessionWarning, /lost on refresh/);
-  assert.equal(session.readPostCalibrationSession(sessionId), null);
+  assert.equal(await session.readPostCalibrationSession(sessionId), null);
 });
 
-test('rejects missing and malformed snapshots instead of restoring blank data', () => {
+test('rejects missing and malformed snapshots instead of restoring blank data', async () => {
   global.sessionStorage = memoryStorage();
   const methods = loadView({ current: { uid: 'user-1', isAnonymous: false } }).methods;
-  assert.throws(() => methods.restoreSession.call({
+  await assert.rejects(() => methods.restoreSession.call({
     $store: makeStore(), redirectingToRuxailab: false, sessionId,
   }), /matching calibration session/);
-  session.savePostCalibrationSession(sessionId, { version: 1, integrated: false, calibration: {} });
-  assert.throws(() => session.readPostCalibrationSession(sessionId), /Invalid post-calibration session/);
+  await session.savePostCalibrationSession(sessionId, { version: 1, integrated: false, calibration: {} });
+  await assert.rejects(() => session.readPostCalibrationSession(sessionId), /Invalid post-calibration session/);
 });
 
 test('settings distinguish all-point recalibration from unavailable selected-point recalibration', () => {
@@ -729,13 +729,34 @@ test('pans and zooms without opening a point, then selects the correct point in 
   assert.equal(opened.point, view.pattern[0]);
 });
 
+test('shows an error instead of an empty board when the session cannot be restored', async () => {
+  global.sessionStorage = memoryStorage();
+  const methods = loadView({ current: { uid: 'user-1', isAnonymous: false } }).methods;
+  const view = {
+    $store: makeStore({ runtime: { usedPattern: [] } }), $route: { query: { session: sessionId } },
+    sessionId: null, restoreError: '', redirectingToRuxailab: false, canvasReady: false,
+    fitBoard: () => { throw new Error('must not draw'); },
+  };
+  view.verifyFromRuxailab = methods.verifyFromRuxailab.bind(view);
+  view.restoreSession = methods.restoreSession.bind(view);
+  const previousError = console.error;
+  console.error = () => {};
+  try {
+    await methods.initializeSession.call(view);
+  } finally {
+    console.error = previousError;
+  }
+  assert.match(view.restoreError, /Could not restore this calibration/);
+  assert.equal(view.canvasReady, false);
+});
+
 test('restores legacy scaled points to original coordinates before applying predictions', async () => {
   global.sessionStorage = memoryStorage();
   const methods = loadView({ current: { uid: 'user-1', isAnonymous: false } }).methods;
   const saved = calibration(true);
   saved.runtime.usedPattern = [{ x: 50, y: 25, rawX: 100, rawY: 50 }];
   const result = { '100': { '50': { predicted_x: [120], predicted_y: [60], Accuracy: 4, PrecisionSD: 2 } } };
-  session.savePostCalibrationSession(sessionId, {
+  await session.savePostCalibrationSession(sessionId, {
     version: 1, integrated: false, uid: 'user-1', calibration: saved, result,
   });
   const store = makeStore({ runtime: { usedPattern: [] } });
