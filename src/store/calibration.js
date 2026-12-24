@@ -180,6 +180,7 @@ export default {
       state.runtime.sourceScreen = null;
     },
     setCalibrationPattern(state, adapted) {
+      state.pattern = adapted;
       state.runtime.usedPattern = adapted;
     },
     resetAll(state) {
