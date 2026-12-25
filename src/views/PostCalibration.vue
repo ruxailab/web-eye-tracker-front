@@ -230,7 +230,7 @@ export default {
         if (this.$route.query.session) {
             try {
                 this.sessionId = this.$route.query.session
-                this.restoreSession()
+                await this.restoreSession()
             } catch (error) {
                 console.error('Could not restore calibration:', error)
                 this.restoreError = this.redirectingToRuxailab
@@ -503,7 +503,7 @@ export default {
                     threshold: this.threshold,
                 })
                 this.sentToRuxailab = true
-                this.persistSession()
+                await this.persistSession()
             } catch (error) {
                 console.error('Could not send calibration:', error)
                 this.saveError = 'Could not send calibration. Please try again or reopen calibration from RUXAILAB.'
@@ -712,7 +712,7 @@ export default {
                 return
             }
             this.$store.commit('setFromDashboard', true)
-            this.persistSession()
+            await this.persistSession()
             try {
                 await this.$router.push('/dashboard')
             } catch (error) {
