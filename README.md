@@ -276,13 +276,16 @@ Point details show mean target error and the mean X/Y standard deviation in
 pixels without assigning quality ratings. Missing metrics are unavailable, and
 the prediction plot uses the same scale on both axes.
 
-The post-calibration screen keeps its current data in the browser's
-`sessionStorage` so it can recover after a refresh, including before saving.
-The RUXAILAB authorization token is also kept there until the tab is closed;
-neither the token nor samples are placed in the URL. Scripts on the same origin
-can access this storage, and browser session restoration may retain it. Signing
-out clears it. If storage is unavailable or full, the screen warns that refresh
-recovery is unavailable.
+The post-calibration screen keeps its current data in the browser so it can
+recover after a refresh, including before saving. The samples and results are
+stored in IndexedDB, and a small entry in `sessionStorage` links them to the
+tab, so a session can only be reopened from the tab that created it. The
+RUXAILAB authorization token is kept only in `sessionStorage`, until the tab is
+closed; neither the token nor samples are placed in the URL. Sessions left in
+IndexedDB by closed tabs are deleted after 24 hours, the next time Eye Lab is
+opened in that browser. Scripts on the same origin can access this storage, and
+browser session restoration may retain it. Signing out clears it. If storage is
+unavailable or full, the screen warns that refresh recovery is unavailable.
 Standalone sessions saved before origin tracking was added cannot be saved
 safely after refresh: reopen the original record or start a new calibration.
 Deploy the updated RUXAILAB Firestore rules before the frontend so updates to
