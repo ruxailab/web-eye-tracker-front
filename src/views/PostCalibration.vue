@@ -643,57 +643,48 @@ export default {
                 const deniedPointColor = this.compareModel ? 'rgba(21, 101, 192, 0.35)' : (isSelected ? 'blue' : 'red')
 
                 this.drawCalibMarks(pt.x, pt.y, 24, crossColor)
-                var sumX = 0
-                var sumY = 0
-                var count = 0
-                var allSumX = 0
-                var allSumY = 0
-                const totalLen = pt.predictionX ? pt.predictionX.length : 0
-
-                for (var a = 0; a < totalLen; a++) {
-                    const px = pt.predictionX[a]
-                    const py = pt.predictionY[a]
-                    allSumX += px
-                    allSumY += py
-                    const distance = this.euclidianDistance(pt.x, px, pt.y, py)
-                    if (distance <= this.threshold) {
-                        this.drawPoints(px, py, pointSize, pointsColor)
-                        sumX += px
-                        sumY += py
-                        count++
-                    } else {
-                        this.drawPoints(px, py, pointSize, deniedPointColor)
-                    }
-                }
-                if (totalLen > 0) {
-                    const centroidX = count > 0 ? sumX / count : allSumX / totalLen
-                    const centroidY = count > 0 ? sumY / count : allSumY / totalLen
-                    const radius = Math.min(Math.max(10, (Number(pt.precision) || 0) * 0.4), 55)
-                    this.drawDash(centroidX, centroidY, pt.x, pt.y, dashColor)
-                    this.drawCentroid(centroidX, centroidY, radius, centroidColor)
-                }
-
-                if (this.comparePatternOverlay && this.comparePatternOverlay[i]) {
-                    const cmpPt = this.comparePatternOverlay[i]
-                    const cmpLen = cmpPt.predictionX ? cmpPt.predictionX.length : 0
-                    if (cmpLen > 0) {
-                        let cmpSumX = 0
-                        let cmpSumY = 0
-                        for (let b = 0; b < cmpLen; b++) {
-                            const cpx = cmpPt.predictionX[b]
-                            const cpy = cmpPt.predictionY[b]
-                            cmpSumX += cpx
-                            cmpSumY += cpy
-                            this.drawPoints(cpx, cpy, 3.0, 'rgba(216, 67, 21, 0.55)')
-                        }
-                        const cmpCx = cmpSumX / cmpLen
-                        const cmpCy = cmpSumY / cmpLen
-                        const cmpRadius = Math.min(Math.max(10, (Number(cmpPt.precision) || 0) * 0.4), 55)
-                        this.drawDash(cmpCx, cmpCy, pt.x, pt.y, '#d84315')
-                        this.drawCentroid(cmpCx, cmpCy, cmpRadius, 'rgba(216, 67, 21, 0.22)')
-                    }
+                this.drawPredictionLayer(pt, pt, {
+                    pointSize, pointsColor, deniedPointColor, dashColor, centroidColor,
+                })
+                const overlay = this.comparePatternOverlay?.[i]
+                if (overlay) {
+                    this.drawPredictionLayer(pt, overlay, {
+                        pointSize: 3,
+                        pointsColor: 'rgba(216, 67, 21, 0.55)',
+                        deniedPointColor: 'rgba(216, 67, 21, 0.55)',
+                        dashColor: '#d84315',
+                        centroidColor: 'rgba(216, 67, 21, 0.22)',
+                    })
                 }
             }
+        },
+
+        drawPredictionLayer(target, series, style) {
+            const xs = series.predictionX || []
+            if (!xs.length) return
+            let sumX = 0
+            let sumY = 0
+            let accepted = 0
+            let allX = 0
+            let allY = 0
+            for (let i = 0; i < xs.length; i++) {
+                const x = xs[i]
+                const y = series.predictionY[i]
+                const within = this.euclidianDistance(target.x, x, target.y, y) <= this.threshold
+                if (within) {
+                    sumX += x
+                    sumY += y
+                    accepted++
+                }
+                allX += x
+                allY += y
+                this.drawPoints(x, y, style.pointSize, within ? style.pointsColor : style.deniedPointColor)
+            }
+            const cx = accepted ? sumX / accepted : allX / xs.length
+            const cy = accepted ? sumY / accepted : allY / xs.length
+            const radius = Math.min(Math.max(10, (Number(series.precision) || 0) * 0.4), 55)
+            this.drawDash(cx, cy, target.x, target.y, style.dashColor)
+            this.drawCentroid(cx, cy, radius, style.centroidColor)
         },
         async saveCalib() {
             if (this.savingCalib || this.fromDashboard || this.redirectingToRuxailab) return

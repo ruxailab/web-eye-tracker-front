@@ -758,3 +758,23 @@ test('restores legacy scaled points to original coordinates before applying pred
   assert.deepEqual(view.pattern[0].predictionX, [120]);
   assert.deepEqual(view.pattern[0].predictionY, [60]);
 });
+
+test('primary and overlay use the same threshold and fallback for centroids', () => {
+  const methods = loadView({ current: null }).methods;
+  const point = { x: 100, y: 100, predictionX: [100, 110, 190], predictionY: [100, 100, 100] };
+  const centers = [];
+  const view = {
+    ...methods, pattern: [point], comparePatternOverlay: [point], compareModel: 'comparison',
+    mockPattern: [], threshold: 10, initCanvas() {}, drawCalibMarks() {}, drawPoints() {}, drawDash() {},
+    drawCentroid(x, y) { centers.push([x, y]); },
+  };
+  view.drawCalibPoints();
+  assert.deepEqual(centers.splice(0), [[105, 100], [105, 100]]);
+  point.x = 300;
+  view.drawCalibPoints();
+  assert.deepEqual(centers.splice(0), [[400 / 3, 100], [400 / 3, 100]]);
+  point.predictionX = [];
+  point.predictionY = [];
+  view.drawCalibPoints();
+  assert.deepEqual(centers, []);
+});
