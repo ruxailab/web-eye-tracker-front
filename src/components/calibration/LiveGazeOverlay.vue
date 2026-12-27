@@ -166,6 +166,9 @@ export default {
           video.onloadedmetadata = () => resolve();
         });
         await video.play();
+        // The TFJS FaceMesh runtime reads the element dimensions for landmark projection.
+        video.width = video.videoWidth;
+        video.height = video.videoHeight;
 
         this.statusText = "Loading FaceMesh...";
         await tf.setBackend("webgl").catch(() => {});
@@ -346,15 +349,28 @@ export default {
         if (this.detector && video && video.readyState >= 2) {
           try {
             const faces = await this.detector.estimateFaces(video);
-            if (faces && faces.length > 0 && faces[0].keypoints) {
+            if (!faces || faces.length === 0) {
+              this.statusText = "No face";
+              this.statusColor = "amber darken-2";
+            } else if (!faces[0].keypoints) {
+              this.statusText = "No keypoints";
+              this.statusColor = "amber darken-2";
+            } else {
               const pt = this.predictFromKeypoints(faces[0].keypoints);
               if (pt) {
                 this.targetX = pt.x;
                 this.targetY = pt.y;
+                this.statusText = `Live (${Math.round(pt.x)}, ${Math.round(pt.y)})`;
+                this.statusColor = "success";
+              } else {
+                this.statusText = "Pred null/NaN";
+                this.statusColor = "error";
               }
             }
           } catch (e) {
             console.warn("Live trace frame skip:", e);
+            this.statusText = "Detect err";
+            this.statusColor = "error";
           }
         }
         await new Promise((r) => setTimeout(r, 16));
@@ -398,8 +414,10 @@ export default {
 
 .hidden-video {
   position: fixed;
-  width: 1px;
-  height: 1px;
+  left: -9999px;
+  top: 0;
+  width: 640px;
+  height: 480px;
   opacity: 0;
   pointer-events: none;
 }
