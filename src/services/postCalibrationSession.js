@@ -1,6 +1,8 @@
 const STORAGE_PREFIX = 'eye-lab-post-calibration:'
 const DB_NAME = 'eye-lab-post-calibration-db'
 const STORE_NAME = 'sessions'
+// IndexedDB outlives the tab, so records from closed tabs are removed after this long.
+const MAX_AGE_MS = 24 * 60 * 60 * 1000
 
 function storageKey(id) {
   if (typeof id !== 'string' || !/^[a-f0-9]{32}$/.test(id)) {
@@ -29,8 +31,29 @@ function openSessionDb() {
         req.result.createObjectStore(STORE_NAME)
       }
     }
-    req.onsuccess = () => resolve(req.result)
+    req.onsuccess = () => {
+      const db = req.result
+      removeExpiredSessions(db)
+        .catch((error) => console.error('Could not remove expired calibration sessions:', error))
+        .then(() => resolve(db))
+    }
     req.onerror = () => reject(req.error)
+  })
+}
+
+function removeExpiredSessions(db) {
+  const cutoff = Date.now() - MAX_AGE_MS
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, 'readwrite')
+    const req = tx.objectStore(STORE_NAME).openCursor()
+    req.onsuccess = () => {
+      const cursor = req.result
+      if (!cursor) return
+      if (!(Number.isFinite(cursor.value?.savedAt) && cursor.value.savedAt > cutoff)) cursor.delete()
+      cursor.continue()
+    }
+    tx.oncomplete = () => resolve()
+    tx.onerror = () => reject(tx.error)
   })
 }
 
@@ -47,13 +70,20 @@ export async function readPostCalibrationSession(id) {
     const raw = sessionStorage.getItem(key)
     return raw ? validateSnapshot(JSON.parse(raw)) : null
   }
+  // The snapshot is only reachable from the tab that stored it, as with sessionStorage.
+  const tab = sessionStorage.getItem(key)
+  if (!tab) {
+    db.close()
+    return null
+  }
+  const { integrationToken = null } = JSON.parse(tab)
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, 'readonly')
     const req = tx.objectStore(STORE_NAME).get(key)
     req.onsuccess = () => {
       db.close()
       try {
-        resolve(req.result ? validateSnapshot(req.result) : null)
+        resolve(req.result ? validateSnapshot({ ...req.result, integrationToken }) : null)
       } catch (err) {
         reject(err)
       }
@@ -73,12 +103,19 @@ export async function savePostCalibrationSession(id, snapshot) {
     sessionStorage.setItem(key, JSON.stringify(snapshot))
     return
   }
+  // The token stays in sessionStorage so it is never written to disk and ends with the tab.
+  const record = { ...snapshot, integrationToken: null, savedAt: Date.now() }
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, 'readwrite')
-    const req = tx.objectStore(STORE_NAME).put(snapshot, key)
+    const req = tx.objectStore(STORE_NAME).put(record, key)
     req.onsuccess = () => {
       db.close()
-      resolve()
+      try {
+        sessionStorage.setItem(key, JSON.stringify({ integrationToken: snapshot.integrationToken ?? null }))
+        resolve()
+      } catch (err) {
+        reject(err)
+      }
     }
     req.onerror = () => {
       db.close()
