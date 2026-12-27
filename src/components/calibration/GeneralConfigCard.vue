@@ -83,13 +83,8 @@ export default {
             this.$store.commit('setPointNumber', value);
         },
         updateCalibName(value) {
-            const trimmedValue = value.replace(/\s+/g, '');
-
-            if (trimmedValue !== '') {
-                this.$store.commit('setCalibName', trimmedValue);
-            } else {
-                console.log('Value contains only white spaces or is empty');
-            }
+        const trimmedValue = value.replace(/\s+/g, '');
+        this.$store.commit('setCalibName', trimmedValue);
         },
         updateMsPerCapture(value) {
             this.$store.commit('setMsPerCapture', value);
