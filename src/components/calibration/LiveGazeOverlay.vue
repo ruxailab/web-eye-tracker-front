@@ -10,6 +10,7 @@
           {{ statusText }}
         </v-chip>
 
+        <template v-if="!finished">
         <v-select
           v-model="currentModel"
           :items="availableModels"
@@ -51,8 +52,14 @@
         </div>
 
         <v-btn small outlined color="grey darken-1" class="text-none" @click="clearVisuals">
-          Clear
+          Clear live view
         </v-btn>
+        <v-btn small color="primary" :disabled="!running" @click="finishRecording">Finish recording</v-btn>
+        </template>
+        <span v-if="finished && bounds">
+          Gaze range (viewport): X {{ Math.round(bounds.minX * 100) }}–{{ Math.round(bounds.maxX * 100) }}%,
+          Y {{ Math.round(bounds.minY * 100) }}–{{ Math.round(bounds.maxY * 100) }}%
+        </span>
         <v-btn small depressed color="error" dark class="text-none" @click="$emit('close')">
           Close
         </v-btn>
@@ -65,6 +72,10 @@
 import * as tf from "@tensorflow/tfjs-core";
 import "@tensorflow/tfjs-backend-webgl";
 const faceLandmarksDetection = require("@tensorflow-models/face-landmarks-detection");
+
+const GRID_COLS = 64;
+const GRID_ROWS = 40;
+const LIVE_WINDOW_MS = 1000;
 
 export default {
   name: "LiveGazeOverlay",
@@ -101,8 +112,11 @@ export default {
       targetX: null,
       targetY: null,
       trail: [],
-      heatCanvas: null,
-      heatCtx: null,
+      finished: false,
+      recent: [],
+      density: new Uint32Array(GRID_COLS * GRID_ROWS),
+      peak: 0,
+      bounds: null,
     };
   },
   computed: {
@@ -142,18 +156,34 @@ export default {
       canvas.width = window.innerWidth;
       canvas.height = window.innerHeight;
 
-      if (!this.heatCanvas) {
-        this.heatCanvas = document.createElement("canvas");
-        this.heatCtx = this.heatCanvas.getContext("2d");
-      }
-      this.heatCanvas.width = window.innerWidth;
-      this.heatCanvas.height = window.innerHeight;
+      if (this.finished) this.drawFrame();
     },
     clearVisuals() {
       this.trail = [];
-      if (this.heatCtx && this.heatCanvas) {
-        this.heatCtx.clearRect(0, 0, this.heatCanvas.width, this.heatCanvas.height);
-      }
+      this.recent = [];
+      this.targetX = this.targetY = this.smoothX = this.smoothY = null;
+    },
+    recordSample(pt) {
+      const x = Math.min(1, Math.max(0, pt.x / window.innerWidth));
+      const y = Math.min(1, Math.max(0, pt.y / window.innerHeight));
+      this.recent.push({ x, y, time: performance.now() });
+      const col = Math.min(GRID_COLS - 1, Math.floor(x * GRID_COLS));
+      const row = Math.min(GRID_ROWS - 1, Math.floor(y * GRID_ROWS));
+      this.peak = Math.max(this.peak, ++this.density[row * GRID_COLS + col]);
+      if (!this.bounds) this.bounds = { minX: x, maxX: x, minY: y, maxY: y };
+      this.bounds.minX = Math.min(this.bounds.minX, x);
+      this.bounds.maxX = Math.max(this.bounds.maxX, x);
+      this.bounds.minY = Math.min(this.bounds.minY, y);
+      this.bounds.maxY = Math.max(this.bounds.maxY, y);
+    },
+    finishRecording() {
+      this.running = false;
+      cancelAnimationFrame(this.rafId);
+      if (this.stream) this.stream.getTracks().forEach(track => track.stop());
+      this.clearVisuals();
+      this.finished = true;
+      this.statusText = this.bounds ? "Full recording heatmap" : "No gaze samples recorded";
+      this.drawFrame();
     },
     async startTracking() {
       try {
@@ -266,17 +296,13 @@ export default {
       py = Math.max(0, Math.min(window.innerHeight, py));
       return { x: px, y: py };
     },
-    stampHeat(x, y) {
-      if (!this.heatCtx) return;
-      const r = 56;
-      const grad = this.heatCtx.createRadialGradient(x, y, 2, x, y, r);
-      grad.addColorStop(0, "rgba(255, 65, 54, 0.18)");
-      grad.addColorStop(0.45, "rgba(255, 193, 7, 0.11)");
-      grad.addColorStop(1, "rgba(29, 90, 214, 0)");
-      this.heatCtx.fillStyle = grad;
-      this.heatCtx.beginPath();
-      this.heatCtx.arc(x, y, r, 0, Math.PI * 2);
-      this.heatCtx.fill();
+    stampHeat(ctx, x, y, opacity, hue) {
+      const r = 48;
+      const grad = ctx.createRadialGradient(x, y, 0, x, y, r);
+      grad.addColorStop(0, `hsla(${hue}, 100%, 55%, ${opacity})`);
+      grad.addColorStop(1, `hsla(${hue}, 100%, 55%, 0)`);
+      ctx.fillStyle = grad;
+      ctx.fillRect(x - r, y - r, 2 * r, 2 * r);
     },
     drawFrame() {
       const canvas = this.$refs.traceCanvas;
@@ -288,6 +314,16 @@ export default {
       ctx.fillStyle = "#0f172a";
       ctx.fillRect(0, 0, w, h);
 
+      if (this.finished) {
+        this.density.forEach((count, i) => {
+          if (!count) return;
+          const intensity = count / this.peak;
+          this.stampHeat(ctx, ((i % GRID_COLS) + 0.5) * w / GRID_COLS,
+            (Math.floor(i / GRID_COLS) + 0.5) * h / GRID_ROWS,
+            0.25 + 0.7 * intensity, 220 * (1 - intensity));
+        });
+        return;
+      }
       if (this.showTargets) {
         const cols = [0.15, 0.5, 0.85];
         const rows = [0.18, 0.5, 0.82];
@@ -309,8 +345,10 @@ export default {
         });
       }
 
-      if ((this.visualMode === "heatmap" || this.visualMode === "both") && this.heatCanvas) {
-        ctx.drawImage(this.heatCanvas, 0, 0);
+      if (this.visualMode === "heatmap" || this.visualMode === "both") {
+        const now = performance.now();
+        this.recent.forEach(p => this.stampHeat(ctx, p.x * w, p.y * h,
+          0.35 * Math.max(0, 1 - (now - p.time) / LIVE_WINDOW_MS), 12));
       }
 
       if ((this.visualMode === "trail" || this.visualMode === "both") && this.trail.length > 2) {
@@ -349,6 +387,7 @@ export default {
         if (this.detector && video && video.readyState >= 2) {
           try {
             const faces = await this.detector.estimateFaces(video);
+            if (!this.running) return;
             if (!faces || faces.length === 0) {
               this.statusText = "No face";
               this.statusColor = "amber darken-2";
@@ -358,6 +397,7 @@ export default {
             } else {
               const pt = this.predictFromKeypoints(faces[0].keypoints);
               if (pt) {
+                this.recordSample(pt);
                 this.targetX = pt.x;
                 this.targetY = pt.y;
                 this.statusText = `Live (${Math.round(pt.x)}, ${Math.round(pt.y)})`;
@@ -368,6 +408,7 @@ export default {
               }
             }
           } catch (e) {
+            if (!this.running) return;
             console.warn("Live trace frame skip:", e);
             this.statusText = "Detect err";
             this.statusColor = "error";
@@ -378,6 +419,9 @@ export default {
     },
     renderLoop() {
       if (!this.running) return;
+      const cutoff = performance.now() - LIVE_WINDOW_MS;
+      while (this.recent.length && this.recent[0].time <= cutoff) this.recent.shift();
+      if (!this.recent.length && this.targetX !== null) this.clearVisuals();
       if (this.targetX !== null && this.targetY !== null) {
         if (this.smoothX === null) {
           this.smoothX = this.targetX;
@@ -394,9 +438,7 @@ export default {
         }
         this.trail.push({ x: this.smoothX, y: this.smoothY });
         if (this.trail.length > 30) this.trail.shift();
-        if (this.visualMode === "heatmap" || this.visualMode === "both") {
-          this.stampHeat(this.smoothX, this.smoothY);
-        }
+
       }
       this.drawFrame();
       this.rafId = requestAnimationFrame(this.renderLoop);
