@@ -10,17 +10,18 @@
           {{ statusText }}
         </v-chip>
 
-        <template v-if="!finished">
         <v-select
+          v-if="!finished || recordedModels.length"
           v-model="currentModel"
-          :items="availableModels"
-          label="Live Model"
+          :items="finished ? recordedModels : availableModels"
+          :label="finished ? 'Heatmap model' : 'Live Model'"
           dense
           outlined
           hide-details
           style="min-width: 210px; max-width: 240px;"
         ></v-select>
 
+        <template v-if="!finished">
         <v-btn-toggle v-model="visualMode" mandatory dense>
           <v-btn small value="both" class="text-none">Both</v-btn>
           <v-btn small value="trail" class="text-none">Trail</v-btn>
@@ -114,17 +115,25 @@ export default {
       trail: [],
       finished: false,
       recent: [],
-      density: new Uint32Array(GRID_COLS * GRID_ROWS),
-      peak: 0,
-      bounds: null,
+      recordings: {},
     };
   },
   computed: {
+    recordedModels() {
+      return Object.keys(this.recordings);
+    },
+    bounds() {
+      return this.recordings[this.currentModel]?.bounds;
+    },
     availableModels() {
       return Object.keys(this.livePredictors || {});
     },
   },
   watch: {
+    currentModel() {
+      this.clearVisuals();
+      if (this.finished) this.drawFrame();
+    },
     availableModels: {
       immediate: true,
       handler(list) {
@@ -169,8 +178,15 @@ export default {
       this.recent.push({ x, y, time: performance.now() });
       const col = Math.min(GRID_COLS - 1, Math.floor(x * GRID_COLS));
       const row = Math.min(GRID_ROWS - 1, Math.floor(y * GRID_ROWS));
-      this.peak = Math.max(this.peak, ++this.density[row * GRID_COLS + col]);
-      if (!this.bounds) this.bounds = { minX: x, maxX: x, minY: y, maxY: y };
+      if (!this.recordings[this.currentModel]) {
+        this.$set(this.recordings, this.currentModel, {
+          density: new Uint32Array(GRID_COLS * GRID_ROWS),
+          peak: 0,
+          bounds: { minX: x, maxX: x, minY: y, maxY: y },
+        });
+      }
+      const recording = this.recordings[this.currentModel];
+      recording.peak = Math.max(recording.peak, ++recording.density[row * GRID_COLS + col]);
       this.bounds.minX = Math.min(this.bounds.minX, x);
       this.bounds.maxX = Math.max(this.bounds.maxX, x);
       this.bounds.minY = Math.min(this.bounds.minY, y);
@@ -181,6 +197,7 @@ export default {
       cancelAnimationFrame(this.rafId);
       if (this.stream) this.stream.getTracks().forEach(track => track.stop());
       this.clearVisuals();
+      if (!this.bounds && this.recordedModels.length) this.currentModel = this.recordedModels[0];
       this.finished = true;
       this.statusText = this.bounds ? "Full recording heatmap" : "No gaze samples recorded";
       this.drawFrame();
@@ -315,9 +332,11 @@ export default {
       ctx.fillRect(0, 0, w, h);
 
       if (this.finished) {
-        this.density.forEach((count, i) => {
+        const recording = this.recordings[this.currentModel];
+        if (!recording) return;
+        recording.density.forEach((count, i) => {
           if (!count) return;
-          const intensity = count / this.peak;
+          const intensity = count / recording.peak;
           this.stampHeat(ctx, ((i % GRID_COLS) + 0.5) * w / GRID_COLS,
             (Math.floor(i / GRID_COLS) + 0.5) * h / GRID_ROWS,
             0.25 + 0.7 * intensity, 220 * (1 - intensity));
