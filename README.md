@@ -262,11 +262,13 @@ records contain screen dimensions rather than the original viewport size, so
 the rectangle may not exactly represent the calibration area. Points discarded
 by the backend before saving cannot be displayed.
 The settings menu adjusts the prediction distance threshold, starts a new
-calibration of all configured points, and provides the
-standalone save action. Unsaved standalone results can also be saved from the
-button beside My Calibrations. Selecting points highlights them on the board; it does
-not limit the points collected during recalibration. Recalibrating only
-selected points is not currently available.
+calibration of all configured points or only of the selected ones, and provides
+the standalone save action. Unsaved standalone results can also be saved from the
+button beside My Calibrations. Selecting points highlights them on the board.
+Recalibrating selected points records only those points again, keeps the samples
+of all other points, and then recalculates the results. It needs the same screen
+size as the original recording. If it is cancelled or fails, the current
+calibration does not change.
 Recalibration requests fullscreen before opening the recording screen; allow
 fullscreen if the browser asks. Points are positioned using the fullscreen
 viewport before training begins. Recalibrating an existing standalone

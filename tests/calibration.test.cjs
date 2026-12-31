@@ -117,6 +117,7 @@ function loadRecord() {
   loaded.require = (id) => {
     if (id === '../config/environment') return { envConfig: {} };
     if (id === '@/services/fullscreen') return { isFullscreen: () => true, requestFullscreen: async () => {} };
+    if (id === '@/services/selectedRecalibration') return {};
     if (id === '@tensorflow-models/face-landmarks-detection' || id === '@tensorflow/tfjs-backend-webgl') return {};
     return require(id);
   };

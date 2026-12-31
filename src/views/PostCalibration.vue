@@ -76,7 +76,7 @@
             :recalibrating="recalibrating" :recalibration-error="recalibrationError" :save-error="saveError"
             :updating="!!sourceCalibration"
             :integrated="redirectingToRuxailab" @close="configDialogCancel"
-            @recalib="recalibrate" @save="saveCalib" />
+            @recalib="recalibrate" @recalib-selected="recalibrate(true)" @save="saveCalib" />
         <ModelComparisonPanel
             v-if="modelComparison && !redirectingToRuxailab"
             :comparison="modelComparison"
@@ -105,6 +105,7 @@ import {
 import {
     calibrationBounds, fitCalibrationBounds, zoomCalibrationView, calibrationWorldPoint,
 } from '@/services/calibrationBoard'
+import { planSelectedRecalibration } from '@/services/selectedRecalibration'
 
 export default {
     components: {
@@ -445,7 +446,7 @@ export default {
             this.configDialog = true
         },
 
-        async recalibrate() {
+        async recalibrate(selectedOnly = false) {
             if (this.recalibrating || this.savingCalib) return
             this.recalibrationError = ''
             if (this.fromDashboard || this.sourceCalibration) {
@@ -466,6 +467,11 @@ export default {
                 this.recalibrationError = 'This calibration does not have a supported point count (2–9). Start a new calibration from My Calibrations.'
                 return
             }
+            if (selectedOnly &&
+                !planSelectedRecalibration(this.$store.state.calibration.runtime, this.mockPattern)) {
+                this.recalibrationError = 'The saved samples of this calibration cannot be matched to the selected points. Recalibrate all points instead.'
+                return
+            }
             this.recalibrating = true
             try {
                 if (!isFullscreen()) await requestFullscreen()
@@ -477,7 +483,8 @@ export default {
                 return
             }
             try {
-                await this.$router.push('/calibration/record')
+                await this.$router.push(selectedOnly
+                    ? '/calibration/record?points=selected' : '/calibration/record')
             } catch (error) {
                 console.error('Could not start recalibration:', error)
                 this.recalibrationError = 'Could not start recalibration. Please try again.'

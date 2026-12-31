@@ -24,6 +24,8 @@ const serviceFile = path.resolve(__dirname, '../src/services/postCalibrationSess
 const session = loadModule(serviceFile, fs.readFileSync(serviceFile, 'utf8'));
 const boardFile = path.resolve(__dirname, '../src/services/calibrationBoard.js');
 const board = loadModule(boardFile, fs.readFileSync(boardFile, 'utf8'));
+const selectedFile = path.resolve(__dirname, '../src/services/selectedRecalibration.js');
+const selectedRecalibration = loadModule(selectedFile, fs.readFileSync(selectedFile, 'utf8'));
 const sessionId = '1'.repeat(32);
 
 function loadView(user, fullscreen = { isFullscreen: () => true, requestFullscreen: async () => {} }) {
@@ -35,6 +37,7 @@ function loadView(user, fullscreen = { isFullscreen: () => true, requestFullscre
     '@/components/calibration/ModelComparisonPanel.vue': {},
     '@/services/postCalibrationSession': session,
     '@/services/calibrationBoard': board,
+    '@/services/selectedRecalibration': selectedRecalibration,
     '@/services/fullscreen': fullscreen,
     'firebase/app': { auth: () => ({ currentUser: user.current }) },
     'firebase/auth': {},
@@ -564,7 +567,7 @@ test('rejects missing and malformed snapshots instead of restoring blank data', 
   assert.throws(() => session.readPostCalibrationSession(sessionId), /Invalid post-calibration session/);
 });
 
-test('settings distinguish all-point recalibration from unavailable selected-point recalibration', () => {
+test('settings offer selected-point recalibration only when points are selected', () => {
   const Vue = require('vue');
   const find = (node, className) => {
     if (!node) return null;
@@ -598,9 +601,8 @@ test('settings distinguish all-point recalibration from unavailable selected-poi
       const save = find(rendered, 'save-calibration-button');
       assert.ok(recalibrate);
       assert.equal(recalibrate.data.attrs.disabled, saving);
-      assert.ok('disabled' in selectedButton.data.attrs);
+      assert.equal(selectedButton.data.attrs.disabled, saving || !selected);
       assert.ok(text(rendered).includes(`${selected} selected.`));
-      assert.ok(text(rendered).includes('Recalibrating only selected points is not available yet'));
       assert.equal(Boolean(save), !fromDashboard);
       if (save) assert.equal(save.data.attrs.disabled, saving);
       assert.ok(text(rendered).includes('Save failed'));
@@ -609,6 +611,10 @@ test('settings distinguish all-point recalibration from unavailable selected-poi
         vm.$on('recalib', () => { recalibrated = true; });
         recalibrate.data.on.click();
         assert.equal(recalibrated, true);
+        let recalibratedSelected = false;
+        vm.$on('recalib-selected', () => { recalibratedSelected = true; });
+        selectedButton.data.on.click();
+        assert.equal(recalibratedSelected, true);
         if (save) {
           let saved = false;
           vm.$on('save', () => { saved = true; });
