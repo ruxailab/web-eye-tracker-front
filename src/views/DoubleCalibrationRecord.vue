@@ -153,6 +153,7 @@
                   <v-alert color="#FF425A" dark dense class="text-center">
                     <strong>Total points to calibrate:</strong> {{ usedPattern.length }}
                   </v-alert>
+                  <v-alert v-if="selectionError" type="error" dense class="text-left">{{ selectionError }}</v-alert>
                 </v-card-text>
                 <v-card-actions class="justify-space-between px-6 pb-6">
                   <v-btn text @click="stepperStep = 1">
@@ -198,6 +199,7 @@
                   <v-alert color="#002D51" dark dense class="text-center">
                     <strong>This phase verifies the calibration accuracy</strong>
                   </v-alert>
+                  <v-alert v-if="selectionError" type="error" dense class="text-left">{{ selectionError }}</v-alert>
                 </v-card-text>
                 <v-card-actions class="justify-center pb-6">
                   <v-btn x-large color="#002D51" dark @click="startValidation" class="px-8">
@@ -222,7 +224,7 @@
                     </div>
                   </v-alert>
 
-                  <v-alert color="#002D51" dark class="mb-4">
+                  <v-alert v-if="!selectionError" color="#002D51" dark class="mb-4">
                     <div class="text-center">
                       <v-icon left>mdi-check-circle</v-icon>
                       <span class="font-weight-bold">Your eye tracking calibration was successful!</span>
@@ -238,10 +240,11 @@
                   <p v-if="finishingCalibration" class="subtitle-2 grey--text text-center mb-4">
                     Preparing your calibration results, please wait...
                   </p>
+                  <v-alert v-if="selectionError" type="error" dense class="text-left">{{ selectionError }}</v-alert>
                 </v-card-text>
                 <v-card-actions class="justify-center pb-8">
                   <v-btn x-large color="#002D51" dark :disabled="finishingCalibration || isCollecting"
-                    :loading="finishingCalibration" @click="endCalib()" class="px-12">
+                    :loading="finishingCalibration" @click="selection ? finishSelected() : endCalib()" class="px-12">
                     <v-icon left size="32">mdi-check-bold</v-icon>
                     <span class="text-h5">Finish</span>
                   </v-btn>
@@ -250,6 +253,9 @@
             </v-stepper-content>
           </v-stepper-items>
         </v-stepper>
+        <v-card-actions v-if="selection" class="justify-center pb-4">
+          <v-btn text class="text-none" @click="cancelSelected">Cancel and keep the current calibration</v-btn>
+        </v-card-actions>
       </v-card>
     </v-dialog>
     <div v-if="showPressReminder && !showStepper" class="press-reminder-overlay">
@@ -267,6 +273,7 @@
 import axios from 'axios';
 import { envConfig } from '../config/environment';
 import { isFullscreen, requestFullscreen } from '@/services/fullscreen';
+import { hasUsablePredictions, planSelectedRecalibration, mergeSelectedRecalibration } from '@/services/selectedRecalibration';
 
 const faceLandmarksDetection = require("@tensorflow-models/face-landmarks-detection");
 require("@tensorflow/tfjs-backend-webgl");
@@ -296,6 +303,10 @@ export default {
       animationFrames: 50,
       innerCircleRadius: 5,
       usedPattern: [],
+      // set only when recalibrating selected points
+      selection: null,
+      selectionError: '',
+      selectionAbandoned: false,
       fromRuxailab: false,
       isCollecting: false,
       faceDetected: true,
@@ -322,7 +333,7 @@ export default {
       return this.$store.state.calibration.offset
     },
     predByPointCount() {
-      return this.$store.state.calibration.samplePerPoint
+      return this.selection?.samplesPerPoint ?? this.$store.state.calibration.samplePerPoint
     },
     mockPattern() {
       return this.$store.state.calibration.mockPattern
@@ -357,6 +368,15 @@ export default {
   },
   async created() {
     console.log("rodou created");
+
+    if (this.$route?.query.points === 'selected') {
+      const { runtime, mockPattern } = this.$store.state.calibration;
+      this.selection = planSelectedRecalibration(runtime, mockPattern);
+      if (!this.selection) {
+        this.$router.replace('/postCalibration');
+        return;
+      }
+    }
 
     // Load TensorFlow.js model if not already loaded
     if (!this.$store.state.detect.model) {
@@ -395,6 +415,10 @@ export default {
     }
     
     await this.startWebCamCapture();
+    if (this.selectionAbandoned) {
+      await this.stopRecord();
+      return;
+    }
     console.log("chamou drawPoint no created com os valores:", this.usedPattern[0].x, this.usedPattern[0].y);
     this.drawPoint(this.usedPattern[0].x, this.usedPattern[0].y, 1)
     this.advance(this.usedPattern, this.circleIrisPoints, this.msPerCapture)
@@ -414,6 +438,7 @@ export default {
     }
   },
   beforeDestroy() {
+    this.selectionAbandoned = Boolean(this.selection);
     document.removeEventListener("fullscreenchange", this.onFullscreenChange);
     document.removeEventListener("webkitfullscreenchange", this.onFullscreenChange);
     window.removeEventListener("beforeunload", this.onBeforeUnload);
@@ -498,12 +523,38 @@ export default {
         e.returnValue = "";
       }
     },
+    matchesRecordedScreen() {
+      const { width, height } = this.selection.screen;
+      const matches = window.innerWidth === width && window.innerHeight === height;
+      this.selectionError = matches ? '' :
+        `This calibration was recorded on a ${width} × ${height} px screen. Use the same screen and browser zoom, or cancel and recalibrate all points.`;
+      return matches;
+    },
+    async cancelSelected() {
+      this.selectionAbandoned = true;
+      this.calibrationStarted = false;
+      await this.stopRecord();
+      this.$router.push('/postCalibration');
+    },
+    async finishSelected() {
+      this.selectionError = '';
+      if (!this.matchesRecordedScreen()) return;
+      try {
+        await this.endCalib();
+      } catch (error) {
+        if (this.selectionAbandoned) return;
+        console.error('Could not recalibrate the selected points:', error);
+        this.selectionError = 'Could not process the selected points. The current calibration has not changed. Try again or cancel.';
+        this.finishingCalibration = false;
+      }
+    },
     startTraining() {
       if (!this.recordingReady) return;
       if (!this.isFullscreen()) {
         this.fullscreenRequiredDialog = true;
         return;
       }
+      if (this.selection && !this.matchesRecordedScreen()) return;
       if (!this.calibrationStarted) this.refreshInitialPoints();
       this.showStepper = false;
       this.calibrationStarted = true;
@@ -514,6 +565,7 @@ export default {
         this.fullscreenRequiredDialog = true;
         return;
       }
+      if (this.selection && !this.matchesRecordedScreen()) return;
       this.showStepper = false;
       this.calibrationStarted = true;
       this.schedulePressPrompt();
@@ -570,6 +622,11 @@ export default {
               if (th.currentStep === 1) {
                 th.nextStep();
               } else {
+                if (th.selection) {
+                  Object.assign(th, mergeSelectedRecalibration(
+                    th.$store.state.calibration.runtime, th, th.selection
+                  ));
+                }
                 th.stepperStep = 4;
                 th.showStepper = true;
               }
@@ -775,6 +832,15 @@ export default {
           console.error('Error parsing predictions string:', error);
         }
       }
+      if (this.selection && (this.selectionAbandoned || !predictions || typeof predictions !== 'object')) {
+        throw new Error('Selected points were not recalibrated');
+      }
+      if (this.selection && !hasUsablePredictions(predictions, this.selection.points)) {
+        // Sending the same samples again is unlikely to help, so ask for a new recording.
+        this.selectionError = 'No usable result for the selected points. The current calibration has not changed. Cancel and record them again.';
+        this.finishingCalibration = false;
+        return;
+      }
       this.$store.commit('setCalibValidationResult', predictions)
 
       for (var a = 0; a < this.usedPattern.length; a++) {
@@ -963,6 +1029,7 @@ export default {
       this.calibFinished = true;
     },
     generatePoints() {
+      if (this.selection) return this.selection.points.map((point) => ({ ...point }));
       const width = window.innerWidth
       const height = window.innerHeight
       const offset = this.offset || 100

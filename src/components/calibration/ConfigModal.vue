@@ -27,17 +27,14 @@
                         @click="recalibrate">Recalibrate all points</v-btn>
                 </v-card>
                 <v-card outlined class="pa-3 mt-2">
-                    <div class="d-flex align-center flex-wrap">
-                        <span class="text-subtitle-2">Selected points</span>
-                        <v-chip class="ml-2" small>Not available</v-chip>
-                    </div>
+                    <div class="text-subtitle-2">Selected points</div>
                     <p class="mt-1 mb-2">
-                        {{ mockPattern.length }} selected. Recalibrating only selected points is not available yet;
-                        selection currently only highlights points on the board.
+                        {{ mockPattern.length }} selected. Record these points again and keep the samples of all
+                        other points. Click a point on the board to select it.
                     </p>
-                    <v-btn class="recalibrate-selected-button text-none" outlined disabled>
-                        Recalibrate selected points
-                    </v-btn>
+                    <v-btn class="recalibrate-selected-button text-none" color="primary" outlined
+                        :disabled="saving || recalibrating || !mockPattern.length"
+                        @click="recalibrateSelected">Recalibrate selected points</v-btn>
                 </v-card>
 
                 <v-divider class="my-3" />
@@ -155,6 +152,9 @@ export default {
         },
         recalibrate() {
             this.$emit('recalib');
+        },
+        recalibrateSelected() {
+            this.$emit('recalib-selected');
         },
         save() {
             this.$emit('save');
