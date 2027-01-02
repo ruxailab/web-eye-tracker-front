@@ -180,6 +180,41 @@ test('a failed, invalid or cancelled recalibration leaves the calibration unchan
   }
 });
 
+test('a response without a usable result for every selected point changes nothing', async () => {
+  const withPoint = (result) => () => {
+    const predictions = respond();
+    if (result) predictions[900][100] = { ...predictions[900][100], ...result };
+    else delete predictions[900][100];
+    return predictions;
+  };
+  for (const reply of [
+    () => ({}), () => [], () => ({ error: 'failed' }), () => '{}',
+    withPoint(null), withPoint({ predicted_x: [] }), withPoint({ predicted_y: undefined }),
+    withPoint({ predicted_x: [null] }), withPoint({ Accuracy: null }),
+  ]) {
+    const calibration = recordedCalibration([1, 3]);
+    const old = copy(calibration);
+    const { view, state, sent, routes } = await recalibrate(calibration, reply);
+    assert.equal(sent.length, 1);
+    assert.deepEqual(copy({ ...state.calibration, index: old.index }), old);
+    assert.equal(state.predict.calibValidationResult, 'old result');
+    assert.match(view.selectionError, /has not changed.*record them again/);
+    assert.equal(view.finishingCalibration, false);
+    assert.deepEqual(routes, []);
+  }
+});
+
+test('a point that was not selected may be missing from the response', async () => {
+  const { state, routes } = await recalibrate(recordedCalibration([1]), () => {
+    const predictions = respond();
+    delete predictions[900][500];
+    return predictions;
+  });
+  assert.deepEqual(state.calibration.runtime.usedPattern.map((point) => point.accuracy),
+    ['1.00', '1.00', '1.00', '1.00', null]);
+  assert.deepEqual(routes, ['/postCalibration?redirectingToRuxailab=false']);
+});
+
 test('refuses samples that cannot be matched to the selected points', async () => {
   const plan = (change, selected = [0]) => {
     const { runtime, mockPattern } = recordedCalibration(selected);

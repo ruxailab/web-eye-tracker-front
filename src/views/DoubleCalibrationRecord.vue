@@ -273,7 +273,7 @@
 import axios from 'axios';
 import { envConfig } from '../config/environment';
 import { isFullscreen, requestFullscreen } from '@/services/fullscreen';
-import { planSelectedRecalibration, mergeSelectedRecalibration } from '@/services/selectedRecalibration';
+import { hasUsablePredictions, planSelectedRecalibration, mergeSelectedRecalibration } from '@/services/selectedRecalibration';
 
 const faceLandmarksDetection = require("@tensorflow-models/face-landmarks-detection");
 require("@tensorflow/tfjs-backend-webgl");
@@ -834,6 +834,12 @@ export default {
       }
       if (this.selection && (this.selectionAbandoned || !predictions || typeof predictions !== 'object')) {
         throw new Error('Selected points were not recalibrated');
+      }
+      if (this.selection && !hasUsablePredictions(predictions, this.selection.points)) {
+        // Sending the same samples again is unlikely to help, so ask for a new recording.
+        this.selectionError = 'No usable result for the selected points. The current calibration has not changed. Cancel and record them again.';
+        this.finishingCalibration = false;
+        return;
       }
       this.$store.commit('setCalibValidationResult', predictions)
 

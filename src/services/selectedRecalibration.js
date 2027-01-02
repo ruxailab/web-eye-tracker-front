@@ -33,6 +33,16 @@ export function planSelectedRecalibration(runtime, selection) {
   }
 }
 
+// The backend leaves a point out of a successful response when it has no prediction left for it.
+export function hasUsablePredictions(predictions, points) {
+  const key = (value) => value.toString().split('.')[0]
+  const usable = (values) => Array.isArray(values) && values.length > 0 && values.every(Number.isFinite)
+  return points.every(({ x, y }) => {
+    const result = predictions[key(x)]?.[key(y)]
+    return usable(result?.predicted_x) && usable(result.predicted_y) && Number.isFinite(result.Accuracy)
+  })
+}
+
 function replaceSamples(existing, captured, { indexes, samplesPerPoint }) {
   if (captured.length !== indexes.length * samplesPerPoint) {
     throw new Error('Unexpected number of recalibrated samples')
